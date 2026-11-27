@@ -4,15 +4,17 @@ import { APP_CONFIG } from '../config.ts';
 import type { LlmExtractedCandidate, VerificationStatus } from '../types.ts';
 
 let aiClient: GoogleGenAI | null = null;
+let cachedApiKey: string | null = null;
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '');
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error(
-      'GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.'
+      'GEMINI_API_KEY is not configured. Add a valid GEMINI_API_KEY in your .env file (or Settings > Secrets) and restart the server.'
     );
   }
-  if (!aiClient) {
+  if (!aiClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
     aiClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -235,6 +237,31 @@ function isServiceUnavailable(err: unknown): boolean {
   return msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand');
 }
 
+function extractCauseDetails(err: unknown): { code?: string; message?: string } {
+  if (!err || typeof err !== 'object') return {};
+  const record = err as {
+    code?: unknown;
+    message?: unknown;
+    cause?: unknown;
+    errors?: unknown[];
+  };
+
+  if (record.cause && typeof record.cause === 'object') {
+    const nested = extractCauseDetails(record.cause);
+    if (nested.code || nested.message) return nested;
+  }
+
+  if (Array.isArray(record.errors) && record.errors.length > 0) {
+    const first = extractCauseDetails(record.errors[0]);
+    if (first.code || first.message) return first;
+  }
+
+  return {
+    code: typeof record.code === 'string' ? record.code : undefined,
+    message: typeof record.message === 'string' ? record.message : undefined,
+  };
+}
+
 function formatGeminiError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err);
   try {
@@ -243,13 +270,51 @@ function formatGeminiError(err: unknown): Error {
     const nestedCode = parsed?.error?.code;
     if (typeof nestedMsg === 'string') {
       if (nestedCode === 403 || nestedCode === 400) {
-        return new Error(`${nestedMsg} Please check your API key in Settings > Secrets.`);
+        return new Error(`${nestedMsg} Please check your GEMINI_API_KEY in .env or Settings > Secrets.`);
       }
       return new Error(`Gemini API (${nestedCode ?? 'error'}): ${nestedMsg}`);
     }
   } catch {
     // not JSON
   }
+
+  // Unwrap Node.js fetch() underlying network/TLS/proxy cause so users never see a bare "fetch failed"
+  if (raw.toLowerCase().includes('fetch failed') && err && typeof err === 'object') {
+    const cause = extractCauseDetails((err as { cause?: unknown }).cause);
+    console.error('[Gemini API Network Error]', raw, cause);
+
+    const code = cause.code || '';
+    const detail = [code, cause.message].filter(Boolean).join(': ');
+
+    if (
+      code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+      code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+      code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+      code === 'CERT_HAS_EXPIRED' ||
+      (cause.message || '').toLowerCase().includes('certificate')
+    ) {
+      return new Error(
+        `Network TLS error reaching Gemini API (${detail}). On a corporate network/VPN, start Node with --use-system-ca or set NODE_EXTRA_CA_CERTS to your corporate root CA certificate.`
+      );
+    }
+
+    if (code === 'ENOTFOUND' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'ECONNRESET') {
+      return new Error(
+        `Cannot reach generativelanguage.googleapis.com (${detail}). If you are behind a corporate proxy or firewall, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your environment.`
+      );
+    }
+
+    if (code === 'ERR_INVALID_CHAR') {
+      return new Error(
+        `Invalid character in request header (${detail}). Check that GEMINI_API_KEY in .env has no extra spaces, quotes, or hidden characters.`
+      );
+    }
+
+    return new Error(
+      `Network error reaching Gemini API: fetch failed${detail ? ` (${detail})` : ''}. Check internet access, VPN/corporate proxy (HTTPS_PROXY + NODE_USE_ENV_PROXY=1), or SSL root certificates.`
+    );
+  }
+
   return err instanceof Error ? err : new Error(raw);
 }
 

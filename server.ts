@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import dns from 'node:dns';
 import express from 'express';
 import path from 'path';
 import multer from 'multer';
@@ -27,6 +28,8 @@ import type {
   ProcessingHistoryRecord,
   VendorRecord,
 } from './server/types.ts';
+
+dns.setDefaultResultOrder('ipv4first');
 
 const upload = multer({
   storage: multer.memoryStorage(),
