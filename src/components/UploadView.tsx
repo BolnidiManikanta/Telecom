@@ -9,7 +9,7 @@ import {
   Trash2,
   UploadCloud,
 } from 'lucide-react';
-import { processSampleDocument, uploadDocuments } from '../api';
+import { uploadDocuments } from '../api';
 import type { AppMeta, NavSection, ProcessDocumentResult } from '../types';
 
 interface UploadViewProps {
@@ -89,26 +89,6 @@ export function UploadView({
     }
   };
 
-  const handleRunSample = async (sampleId: string) => {
-    setProcessing(true);
-    setErrorMsg(null);
-    setBatchErrors([]);
-    const timer = startStepProgress();
-
-    try {
-      const res = await processSampleDocument(sampleId, selectedModel);
-      setResults(res.results);
-      setBatchErrors(res.errors);
-      onProcessingComplete();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to process sample document.');
-    } finally {
-      window.clearInterval(timer);
-      setActiveStepIdx(PIPELINE_STEPS.length - 1);
-      setProcessing(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-[#DCDBD4]">
@@ -141,9 +121,8 @@ export function UploadView({
         </div>
       </div>
 
-      {/* Split Ingestion Workbench */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-7 bg-white border border-[#DCDBD4] rounded-[3px] p-5 flex flex-col justify-between">
+      {/* Ingestion Workbench */}
+      <section className="bg-white border border-[#DCDBD4] rounded-[3px] p-5 flex flex-col justify-between">
           <div>
             <div className="pb-3 mb-4 border-b border-[#ECEAE3]">
               <h2 className="text-[15px] font-semibold text-[#17191E]">Upload Source Documents</h2>
@@ -246,43 +225,7 @@ export function UploadView({
               )}
             </button>
           </div>
-        </section>
-
-        {/* Reference Sample Specs */}
-        <section className="lg:col-span-5 bg-white border border-[#DCDBD4] rounded-[3px] p-5">
-          <div className="pb-3 mb-3 border-b border-[#ECEAE3]">
-            <h2 className="text-[15px] font-semibold text-[#17191E]">
-              Reference Telecom Test Documents
-            </h2>
-            <p className="text-xs text-[#6B707B] mt-0.5">
-              Execute the live 2-pass Gemini extraction &amp; KPA matching workflow on realistic specifications.
-            </p>
-          </div>
-
-          <div className="divide-y divide-[#ECEAE3]">
-            {(meta?.sampleDocuments || []).map((sample) => (
-              <div key={sample.id} className="py-3.5 first:pt-1 last:pb-0">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-semibold text-[#17191E]">{sample.title}</div>
-                    <div className="text-[11px] font-mono text-[#6B707B] mt-0.5 truncate">
-                      {sample.filename}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => handleRunSample(sample.id)}
-                    disabled={processing}
-                    className="px-3 py-1.5 text-xs font-medium text-[#17191E] hover:text-white hover:bg-[#17191E] border border-[#CECDC5] hover:border-[#17191E] rounded-[3px] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    Run Live
-                  </button>
-                </div>
-                <p className="text-xs text-[#5A5F6B] mt-1.5 leading-relaxed">{sample.summary}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
+      </section>
 
       {/* Live Two-Pass Progress Ledger */}
       {processing && (

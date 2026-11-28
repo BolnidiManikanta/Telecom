@@ -5,6 +5,7 @@ import path from 'path';
 import multer from 'multer';
 import { z } from 'zod';
 import { APP_CONFIG } from './server/config.ts';
+import { configureSystemTlsAndProxy } from './server/utils/system_ca.ts';
 import { getDb, SAMPLE_DOCUMENTS, recordChangeLog } from './server/database/db.ts';
 import { processUploadedDocument } from './server/modules/document_processor.ts';
 import {
@@ -30,6 +31,7 @@ import type {
 } from './server/types.ts';
 
 dns.setDefaultResultOrder('ipv4first');
+configureSystemTlsAndProxy();
 
 const upload = multer({
   storage: multer.memoryStorage(),

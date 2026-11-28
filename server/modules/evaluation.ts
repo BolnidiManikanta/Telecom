@@ -13,7 +13,25 @@ import {
   verifyAndRevalidateCandidatesWithGemini,
 } from './gemini_client.ts';
 import { isGroundedInChunk, scanDeterministicHints } from './system_extractor.ts';
+import { INITIAL_KPA_CATALOG } from '../database/db.ts';
 import type { KpaCatalogRecord } from '../types.ts';
+
+function getBaselineCatalogFixture(): KpaCatalogRecord[] {
+  return INITIAL_KPA_CATALOG.map((item, idx) => ({
+    id: idx + 1,
+    system_id: item.system_id,
+    system_name: item.system_name,
+    normalized_system_name: normalizeSystemName(item.system_name),
+    aliases: JSON.stringify(item.aliases),
+    vendor: item.vendor,
+    network_layer: item.network_layer,
+    system_description: item.system_description,
+    adapter_category: item.adapter_category,
+    existing_status: item.existing_status,
+    version: item.version,
+    last_updated: '2026-01-01T00:00:00Z',
+  }));
+}
 
 export interface UnitTestCaseResult {
   suite: string;
@@ -111,7 +129,7 @@ export const BENCHMARK_GROUND_TRUTH: GroundTruthItem[] = [
  */
 export function runDeterministicUnitTests(db: Database.Database): UnitTestSuiteReport {
   const results: UnitTestCaseResult[] = [];
-  const catalog = db.prepare(`SELECT * FROM kpa_catalog`).all() as KpaCatalogRecord[];
+  const catalog = getBaselineCatalogFixture();
 
   const test = (suite: string, name: string, fn: () => { pass: boolean; details: string }) => {
     try {
@@ -344,7 +362,7 @@ export async function runLiveGeminiBenchmark(
   const knownVendors = (db.prepare(`SELECT name FROM vendors`).all() as Array<{ name: string }>).map((v) => v.name);
   const knownLayers = (db.prepare(`SELECT name FROM network_layers`).all() as Array<{ name: string }>).map((l) => l.name);
   const knownAdapters = (db.prepare(`SELECT name FROM adapter_categories`).all() as Array<{ name: string }>).map((a) => a.name);
-  const catalog = db.prepare(`SELECT * FROM kpa_catalog`).all() as KpaCatalogRecord[];
+  const catalog = getBaselineCatalogFixture();
 
   const hints = scanDeterministicHints(BENCHMARK_DOCUMENT);
   const pass1 = await extractSystemsWithGemini({

@@ -1,22 +1,27 @@
 import path from 'path';
 
+const SUPPORTED_MODELS = [
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen (Recommended)',
+    description: 'High-accuracy contextual extraction, abbreviation expansion, and telecom disambiguation.',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash Lite (Fast)',
+    description: 'Low-latency extraction optimized for large tabular spreadsheets and batch runs.',
+  },
+] as const;
+
+const ALLOWED_MODEL_IDS = new Set<string>(SUPPORTED_MODELS.map((m) => m.id));
+const configuredModel = (process.env.GEMINI_MODEL || '').trim();
+
 export const APP_CONFIG = {
   port: Number(process.env.PORT || 3000),
   dbPath: path.resolve(process.cwd(), 'data', 'kpa_catalog.db'),
   outputDir: path.resolve(process.cwd(), 'output'),
-  defaultGeminiModel: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
-  supportedModels: [
-    {
-      id: 'gemini-4-hydrogen',
-      label: 'Gemini 4 Hydrogen (Recommended)',
-      description: 'High-accuracy contextual extraction, abbreviation expansion, and telecom disambiguation.',
-    },
-    {
-      id: 'gemini-3.1-flash-lite',
-      label: 'Gemini 3.1 Flash Lite (Fast)',
-      description: 'Low-latency extraction optimized for large tabular spreadsheets and batch runs.',
-    },
-  ],
+  defaultGeminiModel: ALLOWED_MODEL_IDS.has(configuredModel) ? configuredModel : 'gemini-4-hydrogen',
+  supportedModels: SUPPORTED_MODELS,
   maxFileSizeBytes: 20 * 1024 * 1024, // 20 MB per file
   maxFilesPerUpload: 12,
   chunkSizeChars: 11000,
