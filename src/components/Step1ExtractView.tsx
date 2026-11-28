@@ -35,17 +35,31 @@ export function Step1ExtractView({
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
+  const uniqueSystems = useMemo(() => {
+    const seen = new Map<string, ExtractedSystemItem>();
+    for (const s of systems) {
+      const normKey =
+        s.matched_kpa_system_id
+          ? `kpa:${s.matched_kpa_system_id}`
+          : `name:${(s.normalized_system_name || s.system_name).toLowerCase().trim()}`;
+      if (!seen.has(normKey)) {
+        seen.set(normKey, s);
+      }
+    }
+    return Array.from(seen.values());
+  }, [systems]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return systems;
-    return systems.filter(
+    if (!q) return uniqueSystems;
+    return uniqueSystems.filter(
       (s) =>
         s.system_name.toLowerCase().includes(q) ||
         (s.expanded_name || '').toLowerCase().includes(q) ||
         s.vendor.toLowerCase().includes(q) ||
         s.document_name.toLowerCase().includes(q)
     );
-  }, [systems, search]);
+  }, [uniqueSystems, search]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -61,11 +75,11 @@ export function Step1ExtractView({
           </div>
           <div className="min-w-0">
             <h2 className="text-[16px] font-bold text-[#11181C] leading-snug">
-              {systems.length > 0 ? 'Extraction Completed' : 'Ready for Document Extraction'}
+              {uniqueSystems.length > 0 ? 'Extraction Completed' : 'Ready for Document Extraction'}
             </h2>
             <p className="text-[13px] text-[#374151] mt-0.5">
-              {systems.length > 0
-                ? `${systems.length} system name${systems.length === 1 ? '' : 's'} extracted from ${documentCount} document${documentCount === 1 ? '' : 's'} using ${modelDisplayName}.`
+              {uniqueSystems.length > 0
+                ? `${uniqueSystems.length} unique system name${uniqueSystems.length === 1 ? '' : 's'} extracted from ${documentCount} document${documentCount === 1 ? '' : 's'} using ${modelDisplayName}.`
                 : `Upload telecom HLDs, spreadsheets, or NOC dumps to extract system names using ${modelDisplayName}.`}
             </p>
           </div>
@@ -88,7 +102,7 @@ export function Step1ExtractView({
             <Layers className="w-4 h-4 text-[#374151] shrink-0" />
             <div>
               <div className="text-sm font-bold text-[#11181C] leading-tight tabular-nums">
-                {systems.length}
+                {uniqueSystems.length}
               </div>
               <div className="text-[11px] text-[#6B7280]">Systems</div>
             </div>

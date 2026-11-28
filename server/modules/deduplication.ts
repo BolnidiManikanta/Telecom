@@ -207,8 +207,9 @@ export function normalizeSystemName(rawName: string): string {
   s = s.replace(/[_/]+/g, ' ').replace(/-/g, ' ');
   // Strip outer punctuation and parenthetical version tags like "(v2.1)"
   s = s.replace(/\((?:v|rel|release|ver)?\.?\s*\d[\w.-]*\)/gi, ' ');
-  // Remove standalone trailing version suffix like " v22.4" or " R19.2"
+  // Remove standalone trailing version suffix like " v22.4", " R19.2", or bare trailing " release" / " edition"
   s = s.replace(/\s+(?:v|ver|version|rel|release|r)\s*\d+(?:\.\d+)*[a-z]?$/i, '');
+  s = s.replace(/\s+(?:release|edition|version|rev(?:ision)?)$/i, '');
   // Collapse whitespace
   s = s.replace(/[^a-z0-9\s+]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -219,6 +220,11 @@ export function normalizeSystemName(rawName: string): string {
 
   return s.trim();
 }
+
+const BOILERPLATE_NON_SYSTEM_PATTERNS: RegExp[] = [
+  /^(?:nokia|cisco|ericsson|huawei|zte|juniper|samsung|oracle|nec|ciena|mavenir|fortinet|amdocs)\s+(?:corporation|corp|inc|ltd|solutions|solutions\s+and\s+networks|networks|systems|technologies|group|support|support\s+portal|documentation|manual|guide|copyright|confidential)$/i,
+  /\b(?:references?\s*\d*|table\s+of\s+contents|appendix\s+[a-z0-9]+|copyright|all\s+rights\s+reserved|page\s+\d+|figure\s+\d+|section\s+\d+)\b/i,
+];
 
 export function isNonSystemTerm(rawName: string): boolean {
   const cleaned = rawName.toLowerCase().trim().replace(/\s+/g, ' ');
@@ -231,6 +237,13 @@ export function isNonSystemTerm(rawName: string): boolean {
 
   // Reject pure numbers or IP addresses
   if (/^[\d.\s:/-]+$/.test(cleaned)) return true;
+
+  // Reject corporate boilerplate and document section headings
+  for (const pat of BOILERPLATE_NON_SYSTEM_PATTERNS) {
+    if (pat.test(cleaned) || pat.test(normalized)) {
+      return true;
+    }
+  }
 
   return false;
 }
@@ -280,7 +293,25 @@ export function deduplicateCandidates(candidates: LlmExtractedCandidate[]): Dedu
     const normalized = normalizeSystemName(c.system_name);
     if (!normalized || isNonSystemTerm(normalized)) continue;
 
-    const existing = map.get(normalized);
+    let existing = map.get(normalized);
+    if (!existing) {
+      // Check for near-duplicate variants with the same vendor (e.g., "Nokia AirFrame Rackmount" vs "Nokia AirFrame Rackmount Release")
+      const incomingVendor = (c.vendor || '').trim().toLowerCase();
+      for (const candidateExisting of map.values()) {
+        const existingVendor = candidateExisting.vendor.trim().toLowerCase();
+        const sameVendor =
+          !incomingVendor ||
+          incomingVendor === 'unknown' ||
+          !existingVendor ||
+          existingVendor === 'unknown' ||
+          incomingVendor === existingVendor;
+        if (sameVendor && tokenSimilarity(normalized, candidateExisting.normalized_system_name) >= 0.85) {
+          existing = candidateExisting;
+          break;
+        }
+      }
+    }
+
     if (!existing) {
       map.set(normalized, {
         system_name: c.system_name.trim(),

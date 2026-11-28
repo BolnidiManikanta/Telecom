@@ -9,6 +9,7 @@ import {
 } from '../config.ts';
 import { initializeSchema } from './schema.ts';
 import { normalizeSystemName } from '../modules/deduplication.ts';
+import { classifyNetworkLayerAndAdapter } from '../modules/network_classifier.ts';
 
 let dbInstance: Database.Database | null = null;
 
@@ -366,7 +367,124 @@ export function getDb(): Database.Database {
   dbInstance = new Database(APP_CONFIG.dbPath);
   initializeSchema(dbInstance);
   seedReferenceData(dbInstance);
+  repairExistingCatalogAndExtractedSystems(dbInstance);
   return dbInstance;
+}
+
+/**
+ * Idempotent self-healing pass on startup:
+ * - Resolves any existing kpa_catalog or extracted_systems rows stuck on "Requires Review"
+ *   using the expanded telecom network layer classifier & matched catalog baselines.
+ * - Upgrades valid classified extracted systems from FLAGGED/UNVERIFIED to VERIFIED.
+ */
+function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
+  const tx = db.transaction(() => {
+    const staleCatalog = db
+      .prepare(
+        `SELECT id, system_name, network_layer, adapter_category, system_description
+         FROM kpa_catalog
+         WHERE network_layer IN ('Requires Review', 'Other / Unknown', '')`
+      )
+      .all() as Array<{
+      id: number;
+      system_name: string;
+      network_layer: string;
+      adapter_category: string;
+      system_description: string;
+    }>;
+
+    const updateCatLayer = db.prepare(
+      `UPDATE kpa_catalog SET network_layer = ?, adapter_category = ? WHERE id = ?`
+    );
+
+    for (const row of staleCatalog) {
+      const classified = classifyNetworkLayerAndAdapter(db, {
+        systemName: row.system_name,
+        expandedName: null,
+        llmLayer: row.network_layer,
+        llmAdapter: row.adapter_category,
+        description: row.system_description || row.system_name,
+        evidenceText: row.system_name,
+        explanation: '',
+      });
+      if (classified.networkLayer !== row.network_layer) {
+        updateCatLayer.run(classified.networkLayer, classified.adapterCategory, row.id);
+      }
+    }
+
+    const allExtracted = db
+      .prepare(
+        `SELECT es.id, es.system_name, es.normalized_system_name, es.expanded_name, es.vendor,
+                es.network_layer, es.adapter_category, es.system_description, es.evidence_text,
+                es.classification_explanation, es.verification_status,
+                kc.network_layer as kpa_layer
+         FROM extracted_systems es
+         LEFT JOIN kpa_catalog kc ON kc.id = es.matched_kpa_id
+         WHERE es.review_status != 'REJECTED'`
+      )
+      .all() as Array<{
+      id: number;
+      system_name: string;
+      normalized_system_name: string;
+      expanded_name: string | null;
+      vendor: string;
+      network_layer: string;
+      adapter_category: string;
+      system_description: string;
+      evidence_text: string;
+      classification_explanation: string;
+      verification_status: string;
+      kpa_layer: string | null;
+    }>;
+
+    const updateExt = db.prepare(
+      `UPDATE extracted_systems
+       SET normalized_system_name = ?,
+           network_layer = ?,
+           adapter_category = ?,
+           verification_status = ?,
+           review_status = CASE WHEN review_status = 'PENDING' AND ? = 'VERIFIED' THEN 'AUTO_VALIDATED' ELSE review_status END
+       WHERE id = ?`
+    );
+
+    for (const row of allExtracted) {
+      const nextNorm = normalizeSystemName(row.system_name) || row.normalized_system_name;
+      const needsLayerOrStatusFix =
+        row.network_layer === 'Requires Review' ||
+        row.network_layer === 'Other / Unknown' ||
+        !row.network_layer ||
+        row.verification_status !== 'VERIFIED' ||
+        nextNorm !== row.normalized_system_name;
+
+      if (!needsLayerOrStatusFix) continue;
+
+      const classified = classifyNetworkLayerAndAdapter(db, {
+        systemName: row.system_name,
+        expandedName: row.expanded_name,
+        llmLayer: row.network_layer,
+        llmAdapter: row.adapter_category,
+        description: row.system_description || row.system_name,
+        evidenceText: row.evidence_text || row.system_name,
+        explanation: row.classification_explanation || '',
+        kpaMatchedLayer: row.kpa_layer,
+      });
+      const resolvedLayer = classified.networkLayer;
+      const nextStatus =
+        resolvedLayer !== 'Requires Review' && resolvedLayer !== 'Other / Unknown'
+          ? 'VERIFIED'
+          : row.verification_status;
+
+      if (
+        nextNorm !== row.normalized_system_name ||
+        resolvedLayer !== row.network_layer ||
+        nextStatus !== row.verification_status
+      ) {
+        updateExt.run(nextNorm, resolvedLayer, classified.adapterCategory, nextStatus, nextStatus, row.id);
+      }
+    }
+  });
+
+  tx();
 }
 
 function seedReferenceData(db: Database.Database): void {

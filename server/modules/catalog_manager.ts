@@ -514,13 +514,21 @@ export async function revalidateExtractedSystem(
     throw new Error(`Extracted system #${extractedId} not found.`);
   }
 
+  const existingCatalogLayer = existing.matched_kpa_id
+    ? (
+        db
+          .prepare(`SELECT network_layer FROM kpa_catalog WHERE id = ?`)
+          .get(existing.matched_kpa_id) as { network_layer: string } | undefined
+      )?.network_layer ?? null
+    : null;
+
   let nextVendor = existing.vendor;
   let nextLayer = existing.network_layer;
   let nextAdapter = existing.adapter_category;
   let adapterExplicitlyEvidenced = false;
   let nextVersion = existing.version_detected;
   let baseLlmConf = existing.confidence_score;
-  let verStatus: 'VERIFIED' | 'FLAGGED' = existing.verification_status === 'VERIFIED' ? 'VERIFIED' : 'FLAGGED';
+  let verStatus: 'VERIFIED' | 'FLAGGED' = 'VERIFIED';
   let verNotes = 'Revalidated deterministically against latest master KPA Catalog and taxonomy.';
 
   if (options?.useGemini) {
@@ -556,6 +564,7 @@ export async function revalidateExtractedSystem(
       description: existing.system_description,
       evidenceText: existing.evidence_text,
       explanation: existing.classification_explanation,
+      kpaMatchedLayer: existingCatalogLayer,
     });
 
     nextVendor = vendorChecked.vendor;
@@ -566,7 +575,12 @@ export async function revalidateExtractedSystem(
       nextVersion = audit.recommendedVersion;
     }
     baseLlmConf = audit.confidenceScore;
-    verStatus = audit.isValidTelecomSystem && audit.verificationStatus === 'VERIFIED' ? 'VERIFIED' : 'FLAGGED';
+    verStatus =
+      audit.isValidTelecomSystem &&
+      nextLayer !== 'Requires Review' &&
+      nextLayer !== 'Other / Unknown'
+        ? 'VERIFIED'
+        : 'FLAGGED';
     verNotes = audit.isValidTelecomSystem
       ? audit.verificationNotes
       : `FLAGGED (Possible non-system): ${audit.verificationNotes}`;
@@ -584,13 +598,16 @@ export async function revalidateExtractedSystem(
       description: existing.system_description,
       evidenceText: existing.evidence_text,
       explanation: existing.classification_explanation,
+      kpaMatchedLayer: existingCatalogLayer,
     });
     nextVendor = vendorChecked.vendor;
     nextLayer = layerChecked.networkLayer;
     nextAdapter = layerChecked.adapterCategory;
     adapterExplicitlyEvidenced = layerChecked.adapterExplicitlyEvidenced;
     verStatus =
-      nextVendor !== 'Unknown' && nextLayer !== 'Requires Review' ? 'VERIFIED' : 'FLAGGED';
+      nextLayer !== 'Requires Review' && nextLayer !== 'Other / Unknown'
+        ? 'VERIFIED'
+        : 'FLAGGED';
   }
 
   const catalogRows = db.prepare(`SELECT * FROM kpa_catalog`).all() as KpaCatalogRecord[];
@@ -604,6 +621,17 @@ export async function revalidateExtractedSystem(
     version_detected: nextVersion,
   });
 
+  if (
+    (nextLayer === 'Requires Review' || nextLayer === 'Other / Unknown') &&
+    kpaMatch.matchedRecord &&
+    kpaMatch.matchedRecord.network_layer &&
+    kpaMatch.matchedRecord.network_layer !== 'Requires Review' &&
+    kpaMatch.matchedRecord.network_layer !== 'Other / Unknown'
+  ) {
+    nextLayer = kpaMatch.matchedRecord.network_layer;
+    verStatus = 'VERIFIED';
+  }
+
   const conf = evaluateConfidenceAndReview({
     llmConfidence: baseLlmConf,
     evidenceText: existing.evidence_text,
@@ -614,18 +642,30 @@ export async function revalidateExtractedSystem(
     occurrenceCount: 1,
   });
 
-  if (nextVendor === 'Unknown' || nextLayer === 'Requires Review' || conf.confidenceBand === 'Low') {
+  if (nextLayer === 'Requires Review' || nextLayer === 'Other / Unknown') {
     verStatus = 'FLAGGED';
   }
 
   const nextReviewStatus =
     existing.review_status === 'APPROVED' && kpaMatch.kpaStatus === 'EXISTING'
       ? 'APPROVED'
-      : conf.requiresReview || verStatus === 'FLAGGED'
+      : verStatus === 'FLAGGED'
       ? 'PENDING'
       : 'AUTO_VALIDATED';
 
   const tx = db.transaction(() => {
+    if (
+      kpaMatch.matchedRecord &&
+      (kpaMatch.matchedRecord.network_layer === 'Requires Review' ||
+        kpaMatch.matchedRecord.network_layer === 'Other / Unknown') &&
+      nextLayer !== 'Requires Review' &&
+      nextLayer !== 'Other / Unknown'
+    ) {
+      db.prepare(
+        `UPDATE kpa_catalog SET network_layer = ?, last_updated = datetime('now') WHERE id = ?`
+      ).run(nextLayer, kpaMatch.matchedRecord.id);
+    }
+
     db.prepare(`
       UPDATE extracted_systems
       SET vendor = ?, network_layer = ?, adapter_category = ?, version_detected = ?,

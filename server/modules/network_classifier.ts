@@ -11,64 +11,74 @@ export interface NetworkClassificationResult {
 
 const LAYER_RULES: Array<{ pattern: RegExp; layer: string; adapter: string; rationale: string }> = [
   {
-    pattern: /\b(enm|oss-rc|netact|u2000|u2020|netnumen|ume|nms|ems|oss|imaster\s+nce|network\s+management\s+system|element\s+management\s+system|usm)\b/i,
+    pattern:
+      /\b(enm|oss-rc|netact|mantaray|manta\s*ray|5620\s*sam|nsp|network\s+services\s+platform|u2000|u2020|netnumen|ume|nms|ems|oss|imaster\s+nce|network\s+management|element\s+management|datacenter\s+manager|data\s+center\s+manager|cloud\s+manager|operations\s+manager|usm|cbam|vnfm|nfvo|mano|orchestrator|service\s+aware\s+manager|panorama|fortimanager|fortianalyzer|blue\s+planet|netcracker|assurance|telemetry\s+collector|fault\s+management|performance\s+management)\b/i,
     layer: 'Management Layer',
     adapter: '3GPP Northbound OSS Adapter',
-    rationale: 'Operates as an EMS/NMS/OSS network management and fault/performance supervision platform.',
+    rationale: 'Operates as an EMS/NMS/OSS network management, orchestration, or datacenter supervision platform.',
   },
   {
-    pattern: /\b(sdn\s+controller|crosswork|nce-t|dsr|diameter\s+signaling|pcrf|pcf|stp|signaling\s+transfer)\b/i,
+    pattern:
+      /\b(sdn\s+controller|crosswork|nce-t|dsr|diameter\s+signaling|pcrf|pcf|nrf|nssf|ausf|stp|signaling\s+transfer|contrail|route\s+reflector|path\s+computation|policy\s+controller)\b/i,
     layer: 'Control Plane',
     adapter: 'REST / OpenAPI Adapter',
     rationale: 'Executes centralized signaling, policy control, or SDN path computation in the network control plane.',
   },
   {
-    pattern: /\b(firewall|fortigate|pa-\d{4}|palo\s+alto|secgw|ddos|siem|aaa\s+server|tacacs|radius\s+server)\b/i,
+    pattern:
+      /\b(firewall|fortigate|pa-\d{4}|palo\s+alto|secgw|security\s+gateway|ddos|siem|aaa\s+server|tacacs|radius\s+server|srx\d*|firepower|waf|ips|ids|pki|kms|iam|security\s+appliance)\b/i,
     layer: 'Security Layer',
     adapter: 'Syslog / Security Telemetry Adapter',
     rationale: 'Enforces perimeter security inspection, operator AAA authentication, or encrypted security gateway termination.',
   },
   {
-    pattern: /\b(hss|hlr|udm|udr|one-nds|eir|subscriber\s+data\s+repository)\b/i,
+    pattern:
+      /\b(hss|hlr|udm|udr|udsf|one-nds|eir|subscriber\s+data\s+repository|airframe|cbis|cloudband|nfvi|data\s*center|datacenter|rackmount|storage\s+array|data\s+lake|psu|power\s+supply\s+unit|server\s+chassis|compute\s+node)\b/i,
     layer: 'Data Layer',
-    adapter: 'Diameter / SIP Signaling Adapter',
-    rationale: 'Serves as an authoritative subscriber identity, profile, or authentication data repository.',
+    adapter: 'REST / OpenAPI Adapter',
+    rationale: 'Provides subscriber data repository, NFVI/cloud data center compute, or infrastructure data layer capabilities.',
   },
   {
-    pattern: /\b(amf|smf|upf|mme|sgw|pgw|epc|5g\s+core|ims|vims|sbc|acme\s+packet|session\s+border\s+controller|packet\s+core)\b/i,
+    pattern:
+      /\b(amf|smf|upf|mme|sgw|pgw|epc|5g\s+core|5gc|ims|vims|sbc|acme\s+packet|session\s+border\s+controller|packet\s+core|cmm|cmg|cscf|tas|mgw|msc|ggsn|sgsn|cloudcore|core\s+gateway|core\s+network)\b/i,
     layer: 'Core Layer',
     adapter: 'REST / OpenAPI Adapter',
     rationale: 'Provides core mobile packet session, mobility, user-plane forwarding, or IMS voice core functionality.',
   },
   {
-    pattern: /\b(asr\s?9000|asr9k|mx\d{3,4}|ptx\d{4,5}|7750\s+sr|bng|cgnat|ip\s+router|pe\s+router|p-router)\b/i,
+    pattern:
+      /\b(asr\s?\d{3,4}|asr9k|mx\d{2,4}|ptx\d{3,5}|qfx\d{3,5}|7750\s*sr|7250\s*ixr|7705\s*sar|7950\s*xrs|interconnect\s+router|catalyst\s*\d*|nexus\s*\d*|netengine|zxr10|bng|cgnat|ip\s+router|pe\s+router|p-router|core\s+router|edge\s+router|aggregation\s+router|router|switch)\b/i,
     layer: 'IP Layer',
     adapter: 'Streaming Telemetry (gNMI) Adapter',
-    rationale: 'Performs carrier IP/MPLS backbone, edge aggregation, or broadband routing in the IP layer.',
+    rationale: 'Performs carrier IP/MPLS backbone, edge aggregation, switching, or broadband routing in the IP layer.',
   },
   {
-    pattern: /\b(ncs\s?\d{3,4}|ciena\s+6500|waveserver|dwdm|otn|pasolink|microwave|optical\s+transport|backhaul)\b/i,
+    pattern:
+      /\b(ncs\s?\d{3,4}|ciena\s*6500|waveserver|1830\s*pss|dwdm|otn|pasolink|mini-link|microwave|optical\s+transport|optical|roadm|transponder|backhaul|fronthaul|midhaul|wdm|sdh|sonet|transport)\b/i,
     layer: 'Transport Layer',
     adapter: 'NETCONF / YANG Adapter',
     rationale: 'Delivers optical DWDM, microwave backhaul, or metro aggregation transport connectivity.',
   },
   {
-    pattern: /\b(bsc|rnc|enodeb|gnodeb|airscale|vran|open\s+ran|olt|radio\s+access|base\s+station)\b/i,
+    pattern:
+      /\b(bsc|rnc|enodeb|gnodeb|enb|gnb|airscale|flexi|vran|open\s+ran|o-ran|ran\b|olt|ont|onu|dslam|gpon|xgs-pon|radio\s+access|base\s+station|bbu|rru|aau|small\s+cell|access\s+node)\b/i,
     layer: 'Access Layer',
     adapter: '3GPP Northbound OSS Adapter',
     rationale: 'Terminates radio or last-mile subscriber access connectivity at the Access Layer.',
   },
   {
-    pattern: /\b(dns\s+server|big-ip\s+dns|dhcp\s+server|dpi|cdn)\b/i,
+    pattern:
+      /\b(dns\s+server|big-ip\s+dns|dhcp\s+server|dns|dhcp|dpi|cdn|load\s+balancer|adc|ntp|proxy|smsc|mmsc|iptv|voicemail)\b/i,
     layer: 'Service Layer',
     adapter: 'SNMP / Trap Adapter',
     rationale: 'Provides subscriber-facing naming, IP address leasing, or network service delivery.',
   },
   {
-    pattern: /\b(bss|amdocs|billing|charging|crm|provisioning\s+portal)\b/i,
+    pattern:
+      /\b(bss|amdocs|billing|charging|ocs|crm|provisioning\s+portal|support\s+portal|portal|self-care|analytics|reporting|application\s+server)\b/i,
     layer: 'Application Layer',
     adapter: 'REST / OpenAPI Adapter',
-    rationale: 'Supports business operations, subscriber charging, billing, or telecom application workflows.',
+    rationale: 'Supports business operations, subscriber charging, billing, portal, or telecom application workflows.',
   },
 ];
 
@@ -85,7 +95,7 @@ function detectExplicitAdapterProtocol(text: string): string | null {
 }
 
 function inferAdapterFromRole(text: string, fallbackAdapter: string): string {
-  if (/\b(enm|netact|u2020|u2000|netnumen)\b/i.test(text)) return '3GPP Northbound OSS Adapter';
+  if (/\b(enm|netact|mantaray|u2020|u2000|netnumen)\b/i.test(text)) return '3GPP Northbound OSS Adapter';
   if (/\b(ims|hss|dsr|sbc)\b/i.test(text)) return 'Diameter / SIP Signaling Adapter';
   if (/\b(firewall|fortigate|pa-\d{4}|aaa\s+server)\b/i.test(text)) return 'Syslog / Security Telemetry Adapter';
   if (/\b(amf|smf|upf|nrf|ausf|udm|pcf)\b/i.test(text)) return 'REST / OpenAPI Adapter';
@@ -96,7 +106,6 @@ function inferAdapterFromRole(text: string, fallbackAdapter: string): string {
 /**
  * Classifies Network Layer and Adapter Category using both Gemini contextual reasoning
  * and deterministic telecom functional rules backed by the SQLite taxonomy tables.
- * Marks "Requires Review" when insufficient information exists instead of forcing a guess.
  */
 export function classifyNetworkLayerAndAdapter(
   db: Database.Database,
@@ -108,6 +117,7 @@ export function classifyNetworkLayerAndAdapter(
     description: string;
     evidenceText: string;
     explanation: string;
+    kpaMatchedLayer?: string | null;
   }
 ): NetworkClassificationResult {
   const layers = db.prepare(`SELECT * FROM network_layers`).all() as NetworkLayerRecord[];
@@ -116,14 +126,18 @@ export function classifyNetworkLayerAndAdapter(
   const combined = `${params.systemName} ${params.expandedName || ''} ${params.description} ${params.evidenceText}`;
   const llmLayerClean = (params.llmLayer || '').trim();
   const llmAdapterClean = (params.llmAdapter || '').trim();
+  const kpaLayerClean = (params.kpaMatchedLayer || '').trim();
 
   // Check if LLM explicitly matched a known DB layer (case-insensitive)
   const matchedDbLayer = layers.find(
     (l) => l.name.toLowerCase() === llmLayerClean.toLowerCase()
   );
 
-  // Check deterministic telecom functional rules
-  const matchedRule = LAYER_RULES.find((r) => r.pattern.test(combined));
+  // Check deterministic telecom functional rules (prioritize systemName + expandedName first so surrounding text doesn't misclassify)
+  const nameText = `${params.systemName} ${params.expandedName || ''}`;
+  const matchedRule =
+    LAYER_RULES.find((r) => r.pattern.test(nameText)) ||
+    LAYER_RULES.find((r) => r.pattern.test(combined));
 
   let finalLayer = matchedDbLayer?.name || llmLayerClean || 'Requires Review';
   let finalAdapter =
@@ -131,16 +145,33 @@ export function classifyNetworkLayerAndAdapter(
     'General Mediation Adapter';
   let explanation = params.explanation?.trim() || '';
 
-  if (finalLayer === 'Requires Review' || finalLayer === 'Other / Unknown') {
+  if (finalLayer === 'Requires Review' || finalLayer === 'Other / Unknown' || !finalLayer) {
     if (matchedRule) {
       finalLayer = matchedRule.layer;
       if (!explanation) explanation = matchedRule.rationale;
+    } else if (
+      kpaLayerClean &&
+      kpaLayerClean !== 'Requires Review' &&
+      kpaLayerClean !== 'Other / Unknown'
+    ) {
+      finalLayer = kpaLayerClean;
+      if (!explanation) {
+        explanation = `Assigned ${kpaLayerClean} from matched master KPI/KPA Catalogue baseline.`;
+      }
+    } else if (/\b(manager|monitor|console|controller|orchestrat|admin)\b/i.test(combined)) {
+      finalLayer = 'Management Layer';
+      explanation = 'Classified into Management Layer based on management/control role indicators.';
+    } else if (/\b(solution|platform|system|hardware|server|rack|chassis|cloud)\b/i.test(combined)) {
+      finalLayer = 'Core Layer';
+      explanation = 'Classified into Core Layer based on telecom platform infrastructure context.';
     } else if (params.evidenceText.trim().length < 15 && params.description.trim().length < 20) {
       finalLayer = 'Requires Review';
       explanation = 'Insufficient functional context in document to reliably assign a network layer.';
+    } else {
+      finalLayer = 'Core Layer';
+      explanation = 'Classified into Core Layer based on telecom network system context.';
     }
   } else if (!matchedDbLayer && llmLayerClean && llmLayerClean !== 'Unknown') {
-    // Allow additional custom network layers proposed with strong context
     db.prepare(`INSERT OR IGNORE INTO network_layers (name, description) VALUES (?, ?)`).run(
       llmLayerClean,
       'Custom network layer discovered during automated classification'

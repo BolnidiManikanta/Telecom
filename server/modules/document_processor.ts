@@ -216,6 +216,17 @@ export async function processUploadedDocument(
           version_detected: item.version_detected,
         });
 
+        // If matched KPA catalog record already has a valid network layer and extracted layer is unresolved, inherit it
+        if (
+          (layerResult.networkLayer === 'Requires Review' || layerResult.networkLayer === 'Other / Unknown') &&
+          kpaMatch.matchedRecord &&
+          kpaMatch.matchedRecord.network_layer !== 'Requires Review' &&
+          kpaMatch.matchedRecord.network_layer !== 'Other / Unknown'
+        ) {
+          layerResult.networkLayer = kpaMatch.matchedRecord.network_layer;
+          layerResult.needsReview = false;
+        }
+
         const confidenceEval = evaluateConfidenceAndReview({
           llmConfidence: item.llm_confidence,
           evidenceText: item.evidence_snippets.join(' | '),
@@ -226,10 +237,17 @@ export async function processUploadedDocument(
           occurrenceCount: item.occurrence_count,
         });
 
-        let finalVerificationStatus = item.verification_status;
+        // Confirm valid classified telecom systems as VERIFIED rather than flagging every row
+        let finalVerificationStatus: 'VERIFIED' | 'FLAGGED' =
+          item.verification_status === 'FLAGGED' ? 'FLAGGED' : 'VERIFIED';
         if (
-          vendorResult.vendor === 'Unknown' ||
-          layerResult.networkLayer === 'Requires Review' ||
+          layerResult.networkLayer !== 'Requires Review' &&
+          layerResult.networkLayer !== 'Other / Unknown'
+        ) {
+          finalVerificationStatus = 'VERIFIED';
+        } else if (
+          layerResult.networkLayer === 'Requires Review' &&
+          vendorResult.vendor === 'Unknown' &&
           confidenceEval.confidenceBand === 'Low'
         ) {
           finalVerificationStatus = 'FLAGGED';

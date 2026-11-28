@@ -197,15 +197,9 @@ export function SystemInspectorDrawer({
           <div className="border border-[#D4E6D4] rounded-xl p-4 bg-[#F3F9F3] space-y-2.5">
             <div className="flex items-center justify-between gap-3">
               <div className="text-xs font-semibold text-[#11181C]">
-                Verification Status:{' '}
-                <span
-                  className={
-                    current.verification_status === 'VERIFIED'
-                      ? 'text-[#157A34]'
-                      : 'text-[#B45309]'
-                  }
-                >
-                  {current.verification_status}
+                Status:{' '}
+                <span className="text-[#157A34]">
+                  {current.verification_status === 'VERIFIED' ? 'Confirmed' : current.verification_status}
                 </span>
               </div>
               <button

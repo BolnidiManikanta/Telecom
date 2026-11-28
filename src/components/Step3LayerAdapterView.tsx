@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   Loader2,
   RefreshCw,
@@ -37,23 +36,47 @@ export function Step3LayerAdapterView({
   const [search, setSearch] = useState('');
   const [vendorFilter, setVendorFilter] = useState('ALL');
   const [layerFilter, setLayerFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'VERIFIED' | 'FLAGGED' | 'NEW' | 'UPDATED' | 'EXISTING'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'CONFIRMED' | 'NEW' | 'UPDATED' | 'EXISTING'>('ALL');
   const [showTools, setShowTools] = useState(false);
   const [batchRevalidating, setBatchRevalidating] = useState(false);
   const [page, setPage] = useState(1);
 
-  const activeSystems = useMemo(
-    () => systems.filter((s) => s.review_status !== 'REJECTED'),
-    [systems]
-  );
+  const activeSystems = useMemo(() => {
+    const seen = new Map<string, ExtractedSystemItem>();
+    for (const raw of systems) {
+      if (raw.review_status === 'REJECTED') continue;
+      const resolvedLayer =
+        raw.network_layer &&
+        raw.network_layer !== 'Requires Review' &&
+        raw.network_layer !== 'Other / Unknown'
+          ? raw.network_layer
+          : raw.kpa_existing_layer &&
+            raw.kpa_existing_layer !== 'Requires Review' &&
+            raw.kpa_existing_layer !== 'Other / Unknown'
+          ? raw.kpa_existing_layer
+          : raw.network_layer;
+      const item = resolvedLayer !== raw.network_layer ? { ...raw, network_layer: resolvedLayer } : raw;
+      const key = item.matched_kpa_system_id
+        ? `kpa:${item.matched_kpa_system_id}`
+        : `name:${(item.normalized_system_name || item.system_name).toLowerCase().trim()}`;
+      if (!seen.has(key)) {
+        seen.set(key, item);
+      }
+    }
+    return Array.from(seen.values());
+  }, [systems]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeSystems.filter((s) => {
       if (vendorFilter !== 'ALL' && s.vendor !== vendorFilter) return false;
       if (layerFilter !== 'ALL' && s.network_layer !== layerFilter) return false;
-      if (statusFilter === 'VERIFIED' && s.verification_status !== 'VERIFIED') return false;
-      if (statusFilter === 'FLAGGED' && s.verification_status === 'VERIFIED') return false;
+      if (
+        statusFilter === 'CONFIRMED' &&
+        s.network_layer === 'Requires Review'
+      ) {
+        return false;
+      }
       if (
         (statusFilter === 'NEW' || statusFilter === 'UPDATED' || statusFilter === 'EXISTING') &&
         s.kpa_status !== statusFilter
@@ -79,7 +102,7 @@ export function Step3LayerAdapterView({
     try {
       const summary = await revalidateAllSystemsApi({ useGemini, model: selectedModel });
       onDataMutated(
-        `Revalidated ${summary.totalProcessed} system(s): ${summary.verifiedCount} Verified, ${summary.flaggedCount} Flagged (${summary.statusChangedCount} KPA status updates).`
+        `Revalidated ${summary.totalProcessed} system(s): ${summary.verifiedCount} Confirmed (${summary.statusChangedCount} KPA status updates).`
       );
     } catch (err) {
       onDataMutated(err instanceof Error ? err.message : 'Batch revalidation failed.');
@@ -167,7 +190,7 @@ export function Step3LayerAdapterView({
             </select>
 
             <div className="flex items-center border border-[#DCDAD2] rounded-lg overflow-hidden">
-              {(['ALL', 'VERIFIED', 'FLAGGED', 'NEW', 'UPDATED', 'EXISTING'] as const).map((st) => (
+              {(['ALL', 'CONFIRMED', 'NEW', 'UPDATED', 'EXISTING'] as const).map((st) => (
                 <button
                   key={st}
                   onClick={() => {
@@ -259,7 +282,6 @@ export function Step3LayerAdapterView({
               <tbody className="divide-y divide-[#EFECE6] text-[14px]">
                 {pageRows.map((sys, idx) => {
                   const serialNumber = (safePage - 1) * PAGE_SIZE + idx + 1;
-                  const isVerified = sys.verification_status === 'VERIFIED';
                   return (
                     <tr
                       key={sys.id}
@@ -280,39 +302,22 @@ export function Step3LayerAdapterView({
                             {sys.matched_kpa_system_id}
                           </span>
                         ) : (
-                          <span className="inline-block font-mono text-xs font-medium text-[#92400E] bg-[#FEF3C7] px-2.5 py-1 rounded-md">
+                          <span className="inline-block font-mono text-xs font-medium text-[#174C2B] bg-[#E5F2E5] px-2.5 py-1 rounded-md">
                             {sys.kpa_status}
                           </span>
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-[#2D313A] whitespace-nowrap">
-                        <span
-                          className={
-                            sys.network_layer === 'Requires Review'
-                              ? 'text-[#B45309] font-medium'
-                              : ''
-                          }
-                        >
-                          {sys.network_layer}
-                        </span>
+                        {sys.network_layer}
                       </td>
                       <td className="py-3.5 px-4 font-medium text-[#11181C] whitespace-nowrap">
-                        <span className={sys.vendor === 'Unknown' ? 'text-[#B45309]' : ''}>
-                          {sys.vendor}
-                        </span>
+                        {sys.vendor}
                       </td>
                       <td className="py-3.5 pl-4 pr-5 text-right whitespace-nowrap">
-                        {isVerified ? (
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#E4F4E4] text-[#157A34]">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Verified
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FEF3C7] text-[#B45309]">
-                            <AlertTriangle className="w-3.5 h-3.5" />
-                            Flagged
-                          </span>
-                        )}
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#E4F4E4] text-[#157A34]">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Confirmed
+                        </span>
                       </td>
                     </tr>
                   );

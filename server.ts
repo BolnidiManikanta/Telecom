@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { APP_CONFIG } from './server/config.ts';
 import { configureSystemTlsAndProxy } from './server/utils/system_ca.ts';
 import { getDb, SAMPLE_DOCUMENTS, recordChangeLog } from './server/database/db.ts';
+import { normalizeSystemName } from './server/modules/deduplication.ts';
 import { processUploadedDocument } from './server/modules/document_processor.ts';
 import {
   approveExtractedSystemToCatalog,
@@ -118,18 +119,76 @@ async function startServer() {
     });
   });
 
+  // Deduplicate extracted systems across documents so every unique telecom system appears once
+  function deduplicateExtractedRows<
+    T extends {
+      system_name?: string;
+      normalized_system_name: string;
+      matched_kpa_system_id?: string | null;
+      network_layer: string;
+      kpa_existing_layer?: string | null;
+      verification_status?: string;
+      confidence_score?: number;
+      review_status?: string;
+    },
+  >(rows: T[]): T[] {
+    const seen = new Map<string, T>();
+    for (const row of rows) {
+      const canonicalNorm = row.system_name
+        ? normalizeSystemName(row.system_name) || row.normalized_system_name
+        : row.normalized_system_name;
+      const key = canonicalNorm
+        ? `norm:${canonicalNorm}`
+        : row.matched_kpa_system_id
+        ? `kpa:${row.matched_kpa_system_id}`
+        : `raw:${row.normalized_system_name}`;
+      const resolvedLayer =
+        row.network_layer &&
+        row.network_layer !== 'Requires Review' &&
+        row.network_layer !== 'Other / Unknown'
+          ? row.network_layer
+          : row.kpa_existing_layer &&
+            row.kpa_existing_layer !== 'Requires Review' &&
+            row.kpa_existing_layer !== 'Other / Unknown'
+          ? row.kpa_existing_layer
+          : row.network_layer;
+
+      const normalizedRow = { ...row, network_layer: resolvedLayer };
+      const existing = seen.get(key);
+      if (!existing) {
+        seen.set(key, normalizedRow);
+      } else {
+        // Prefer verified record with a resolved network layer and higher confidence
+        const existingScore =
+          (existing.verification_status === 'VERIFIED' ? 2 : 0) +
+          (existing.network_layer !== 'Requires Review' ? 2 : 0) +
+          (existing.confidence_score ?? 0);
+        const incomingScore =
+          (normalizedRow.verification_status === 'VERIFIED' ? 2 : 0) +
+          (normalizedRow.network_layer !== 'Requires Review' ? 2 : 0) +
+          (normalizedRow.confidence_score ?? 0);
+        if (incomingScore > existingScore) {
+          seen.set(key, normalizedRow);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  }
+
   // --- Dashboard Metrics & Analytics ---
   app.get('/api/dashboard', (_req, res) => {
     const docs = db.prepare(`SELECT * FROM documents ORDER BY uploaded_at DESC`).all() as DocumentRecord[];
-    const activeExtracted = db
+    const rawActiveExtracted = db
       .prepare(`
-        SELECT es.*, d.filename as document_name
+        SELECT es.*, d.filename as document_name, kc.network_layer as kpa_existing_layer
         FROM extracted_systems es
         JOIN documents d ON d.id = es.document_id
+        LEFT JOIN kpa_catalog kc ON kc.id = es.matched_kpa_id
         WHERE es.review_status != 'REJECTED'
-        ORDER BY es.created_at DESC
+        ORDER BY es.created_at DESC, es.id DESC
       `)
-      .all() as ExtractedSystemRecord[];
+      .all() as Array<ExtractedSystemRecord & { kpa_existing_layer?: string | null }>;
+    const activeExtracted = deduplicateExtractedRows(rawActiveExtracted);
 
     const catalogCount = (db.prepare(`SELECT COUNT(*) as c FROM kpa_catalog`).get() as { c: number }).c;
     const pendingReviews = (
@@ -393,9 +452,12 @@ async function startServer() {
         ${whereSql}
         ORDER BY es.created_at DESC, es.id DESC
       `)
-      .all(...params);
+      .all(...params) as Array<ExtractedSystemRecord & { kpa_existing_layer?: string | null }>;
 
-    res.json({ systems: rows });
+    const includeDuplicates = req.query.includeDuplicates === 'true';
+    const systems = includeDuplicates ? rows : deduplicateExtractedRows(rows);
+
+    res.json({ systems });
   });
 
   app.put('/api/extracted-systems/:id', (req, res) => {
@@ -508,11 +570,28 @@ async function startServer() {
       req.query.sort === 'id'
         ? 'ORDER BY system_id ASC'
         : 'ORDER BY last_updated DESC, id DESC';
-    const records = db
+    const rawRecords = db
       .prepare(`SELECT * FROM kpa_catalog ${whereSql} ${orderSql}`)
       .all(...params) as KpaCatalogRecord[];
 
-    res.json({ catalog: records });
+    const seenCatalog = new Map<string, KpaCatalogRecord>();
+    for (const rec of rawRecords) {
+      const key = normalizeSystemName(rec.system_name) || rec.normalized_system_name;
+      const existing = seenCatalog.get(key);
+      if (!existing) {
+        seenCatalog.set(key, rec);
+      } else {
+        const existingResolved =
+          existing.network_layer !== 'Requires Review' && existing.network_layer !== 'Other / Unknown';
+        const incomingResolved =
+          rec.network_layer !== 'Requires Review' && rec.network_layer !== 'Other / Unknown';
+        if (incomingResolved && !existingResolved) {
+          seenCatalog.set(key, rec);
+        }
+      }
+    }
+
+    res.json({ catalog: Array.from(seenCatalog.values()) });
   });
 
   app.post('/api/kpa-catalog', (req, res) => {
