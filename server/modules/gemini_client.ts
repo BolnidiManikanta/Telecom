@@ -264,6 +264,15 @@ function extractCauseDetails(err: unknown): { code?: string; message?: string } 
 
 function formatGeminiError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err);
+  if (
+    raw.toLowerCase().includes('<!doctype') ||
+    raw.toLowerCase().includes('<html') ||
+    raw.includes("Unexpected token '<'")
+  ) {
+    return new Error(
+      'Gemini API returned a non-JSON HTML response. Check GEMINI_API_KEY, internet/VPN/proxy connectivity, and that the configured Gemini models are available.'
+    );
+  }
   try {
     const parsed = JSON.parse(raw);
     const nestedMsg = parsed?.error?.message;

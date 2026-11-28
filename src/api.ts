@@ -10,7 +10,18 @@ import type {
 } from './types';
 
 async function handleJsonResponse<T>(res: Response): Promise<T> {
-  const data = await res.json().catch(() => ({}));
+  const text = await res.text();
+  let data: unknown = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    if (!res.ok) {
+      throw new Error(
+        `Server returned a non-JSON ${res.status} response. The API or network gateway may be unavailable.`
+      );
+    }
+    throw new Error('Server returned malformed JSON.');
+  }
   if (!res.ok) {
     const msg =
       typeof (data as { error?: string }).error === 'string'

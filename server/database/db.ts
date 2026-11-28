@@ -414,7 +414,7 @@ function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
 
     const allExtracted = db
       .prepare(
-        `SELECT es.id, es.system_name, es.normalized_system_name, es.expanded_name, es.vendor,
+        `SELECT es.id, es.document_id, es.system_name, es.normalized_system_name, es.expanded_name, es.vendor,
                 es.network_layer, es.adapter_category, es.system_description, es.evidence_text,
                 es.classification_explanation, es.verification_status,
                 kc.network_layer as kpa_layer
@@ -424,6 +424,7 @@ function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
       )
       .all() as Array<{
       id: number;
+      document_id: number;
       system_name: string;
       normalized_system_name: string;
       expanded_name: string | null;
@@ -447,8 +448,20 @@ function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
        WHERE id = ?`
     );
 
+    const hasNormalizedNameConflict = db.prepare(
+      `SELECT 1 FROM extracted_systems
+       WHERE document_id = ? AND normalized_system_name = ? AND id != ?
+       LIMIT 1`
+    );
+
     for (const row of allExtracted) {
-      const nextNorm = normalizeSystemName(row.system_name) || row.normalized_system_name;
+      let nextNorm = normalizeSystemName(row.system_name) || row.normalized_system_name;
+      if (nextNorm !== row.normalized_system_name && hasNormalizedNameConflict.get(row.document_id, nextNorm, row.id)) {
+        console.warn(
+          `[Database] Skipping normalized-name repair for extracted system ${row.id}; "${nextNorm}" already exists in document ${row.document_id}.`
+        );
+        nextNorm = row.normalized_system_name;
+      }
       const needsLayerOrStatusFix =
         row.network_layer === 'Requires Review' ||
         row.network_layer === 'Other / Unknown' ||

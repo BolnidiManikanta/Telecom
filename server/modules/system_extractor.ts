@@ -68,6 +68,36 @@ export interface HybridExtractionReport {
   recoveredByAudit: number;
 }
 
+function buildDeterministicCandidates(
+  hints: string[],
+  chunkText: string,
+  chunkLocation: string
+): LlmExtractedCandidate[] {
+  return hints.map((systemName) => {
+    const haystack = chunkText.toLowerCase();
+    const needle = systemName.toLowerCase();
+    const index = haystack.indexOf(needle);
+    const evidenceStart = index >= 0 ? Math.max(0, index - 80) : 0;
+    const evidenceText = chunkText.slice(evidenceStart, evidenceStart + 500).trim();
+
+    return {
+      system_name: systemName,
+      expanded_name: null,
+      vendor: 'Unknown',
+      network_layer: 'Requires Review',
+      adapter_category: 'General Mediation Adapter',
+      system_description: `Deterministically detected telecom system mention from source document; AI verification unavailable.`,
+      version_detected: null,
+      source_location: chunkLocation,
+      evidence_text: evidenceText || systemName,
+      llm_confidence: 0.55,
+      classification_explanation: 'Detected by grounded deterministic telecom pattern; requires AI or manual revalidation.',
+      verification_status: 'FLAGGED',
+      verification_notes: 'Gemini unavailable; candidate retained for manual verification.',
+    };
+  });
+}
+
 /**
  * Runs 2-pass Hybrid Extraction + Self-Verification across all document chunks:
  * Pass 1: Deterministic regex/dictionary hint scan + Gemini contextual structured extraction.
@@ -99,23 +129,36 @@ export async function runHybridSystemExtraction(
 
   for (const chunk of params.parsed.chunks) {
     const regexHints = scanDeterministicHints(chunk.text);
+    let usedDeterministicFallback = false;
 
     // Pass 1: Extraction
-    const pass1Results = await extractSystemsWithGemini({
-      chunkText: chunk.text,
-      chunkLocation: chunk.location,
-      filename: params.parsed.filename,
-      knownVendors,
-      knownLayers,
-      knownAdapters,
-      regexHints,
-      model: params.model,
-    });
+    let pass1Results: LlmExtractedCandidate[];
+    try {
+      pass1Results = await extractSystemsWithGemini({
+        chunkText: chunk.text,
+        chunkLocation: chunk.location,
+        filename: params.parsed.filename,
+        knownVendors,
+        knownLayers,
+        knownAdapters,
+        regexHints,
+        model: params.model,
+      });
+    } catch (err) {
+      console.warn(
+        `[Ingestion] Gemini unavailable for "${params.parsed.filename}" (${chunk.location}); using deterministic extraction:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      pass1Results = buildDeterministicCandidates(regexHints, chunk.text, chunk.location);
+      usedDeterministicFallback = true;
+    }
     pass1Count += pass1Results.length;
 
     // Pass 2: Verification & Revalidation Audit
     let auditedResults: LlmExtractedCandidate[];
-    if (params.skipPass2) {
+    if (usedDeterministicFallback) {
+      auditedResults = pass1Results;
+    } else if (params.skipPass2) {
       auditedResults = pass1Results.map((r) => ({
         ...r,
         verification_status: 'UNVERIFIED',
