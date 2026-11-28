@@ -1,4 +1,4 @@
-import { normalizeSystemName, tokenSimilarity } from './deduplication.ts';
+import { areEquivalentSystems, normalizeSystemName } from './deduplication.ts';
 import type { ChangedAttribute, KpaCatalogRecord, KpaMatchResult } from '../types.ts';
 
 function parseAliases(raw: string): string[] {
@@ -16,6 +16,59 @@ function normCompare(val: string | null | undefined): string {
 
 function normVersion(val: string | null | undefined): string {
   return normCompare(val).replace(/^(?:version|ver\.?|rel(?:ease)?\.?|v)\s*/i, '');
+}
+
+/**
+ * Product-specific aliases that uniquely identify a single vendor platform even when
+ * the vendor word is omitted (e.g., "ENM", "NetAct", "ASR9000", "MX960", "U2020").
+ * Generic 3GPP role names (like bare "HSS", "DSR", "MME", "DNS Server") are NOT in this set,
+ * preventing an Unknown-vendor generic system from colliding with a vendor-specific KPI ID.
+ */
+const VENDOR_UNIQUE_BRAND_ALIASES = new Set([
+  'netact',
+  'enm',
+  'oss rc',
+  'u2000',
+  'u2020',
+  'netnumen',
+  'netnumen u31',
+  'asr9000',
+  'asr9k',
+  'ncs5500',
+  'mx960',
+  'pa5450',
+  'big ip dns',
+  'one nds',
+  'crosswork',
+  'crosswork network controller',
+  'mantaray',
+  'airframe',
+  'waveserver',
+  'pasolink',
+]);
+
+function isVendorSafeForCatalogMatch(
+  recordVendor: string,
+  extractedVendor: string,
+  matchedAliasOrName: string
+): boolean {
+  const rv = normCompare(recordVendor);
+  const ev = normCompare(extractedVendor);
+  const rUnknown = !rv || rv === 'unknown' || rv === 'other / unknown';
+  const eUnknown = !ev || ev === 'unknown' || ev === 'other / unknown';
+
+  if (rUnknown && eUnknown) return true;
+  if (!rUnknown && !eUnknown) {
+    return rv === ev || rv.includes(ev) || ev.includes(rv);
+  }
+
+  // One side is Unknown and the other has a concrete vendor:
+  // Only allow match if the matched name/alias explicitly includes the vendor or is a vendor-unique product brand.
+  const normText = normalizeSystemName(matchedAliasOrName);
+  const knownVendor = rUnknown ? ev : rv;
+  if (normText.includes(knownVendor)) return true;
+  if (VENDOR_UNIQUE_BRAND_ALIASES.has(normText)) return true;
+  return false;
 }
 
 function detectAttributeChanges(
@@ -88,21 +141,26 @@ function detectAttributeChanges(
 }
 
 /**
- * Deterministic KPA Catalog Matching Engine:
- * 1. Exact normalized system name match -> confidence 1.00
- * 2. Exact alias match -> confidence 0.94
- * 3. High token similarity (>= 0.72) with compatible vendor -> confidence proportional
+ * Strict Deterministic KPA Catalog Matching Engine:
+ * 1. Exact normalized system name match (with vendor safety guard) -> confidence 1.00
+ * 2. Exact catalog alias match (with vendor/brand safety guard) -> confidence 0.96
+ * 3. Strict canonical equivalence (exact model-number, role-acronym, and vendor match;
+ *    handles acronym expansions & descriptor suffixes without loose fuzzy collisions) -> confidence 0.93
+ *
+ * Intentionally avoids loose Jaccard fuzzy matching so a genuinely NEW system is NEVER
+ * incorrectly mapped to an unrelated existing KPI ID.
  *
  * Assigns:
- * - EXISTING: matched record found and no relevant attributes changed
- * - UPDATED: matched record found and one or more relevant attributes (version, layer, vendor, adapter) changed
- * - NEW: no matching record exists in the master KPA Catalog
+ * - EXISTING: matched existing Master KPI record and attributes align -> System Type = OLD
+ * - UPDATED: matched existing Master KPI record with attribute/version changes -> System Type = OLD
+ * - NEW: no matching record exists in Master KPI Catalogue -> System Type = NEW (assigns fresh KPI ID)
  */
 export function matchAgainstKpaCatalog(
   catalog: KpaCatalogRecord[],
   extracted: {
     system_name: string;
     normalized_system_name?: string;
+    expanded_name?: string | null;
     vendor: string;
     network_layer: string;
     adapter_category: string;
@@ -117,36 +175,51 @@ export function matchAgainstKpaCatalog(
   let matchMethod = '';
 
   for (const record of catalog) {
-    // 1. Exact normalized name match
-    if (record.normalized_system_name === targetNorm) {
+    const recNorm = record.normalized_system_name || normalizeSystemName(record.system_name);
+
+    // 1. Exact normalized name match (guarded against cross-vendor collisions)
+    if (
+      recNorm === targetNorm &&
+      isVendorSafeForCatalogMatch(record.vendor, extracted.vendor, extracted.system_name)
+    ) {
       bestMatch = record;
       bestScore = 1.0;
       matchMethod = 'exact normalized name';
       break;
     }
 
-    // 2. Alias match
+    // 2. Explicit catalog alias match (guarded against generic cross-vendor collisions)
     const aliases = parseAliases(record.aliases);
     for (const alias of aliases) {
-      if (normalizeSystemName(alias) === targetNorm) {
-        if (0.94 > bestScore) {
+      if (
+        normalizeSystemName(alias) === targetNorm &&
+        isVendorSafeForCatalogMatch(record.vendor, extracted.vendor, alias)
+      ) {
+        if (0.96 > bestScore) {
           bestMatch = record;
-          bestScore = 0.94;
+          bestScore = 0.96;
           matchMethod = `catalog alias ("${alias}")`;
         }
       }
     }
 
-    // 3. Token similarity match (guard against cross-vendor collisions like "Nokia AMF" vs "Ericsson AMF")
-    const sim = tokenSimilarity(targetNorm, record.normalized_system_name);
-    const sameOrUnknownVendor =
-      extracted.vendor === 'Unknown' ||
-      normCompare(record.vendor) === normCompare(extracted.vendor);
-
-    if (sim >= 0.75 && sameOrUnknownVendor && sim * 0.9 > bestScore) {
+    // 3. Strict canonical equivalence (e.g., "Ericsson Network Manager (ENM)" <-> "Ericsson ENM",
+    //    "Cisco ASR 9000 Series Router" <-> "Cisco ASR9000", "Nokia 7250 Interconnect Router" <-> "Nokia 7250 IXR")
+    if (
+      0.93 > bestScore &&
+      areEquivalentSystems(
+        { system_name: record.system_name, vendor: record.vendor },
+        {
+          system_name: extracted.system_name,
+          vendor: extracted.vendor,
+          expanded_name: extracted.expanded_name,
+        },
+        { strictCatalogMatch: true }
+      )
+    ) {
       bestMatch = record;
-      bestScore = Number((sim * 0.9).toFixed(2));
-      matchMethod = `token similarity (${Math.round(sim * 100)}%)`;
+      bestScore = 0.93;
+      matchMethod = 'canonical system equivalence';
     }
   }
 

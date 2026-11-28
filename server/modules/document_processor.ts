@@ -1,12 +1,23 @@
 import type Database from 'better-sqlite3';
 import { extractDocumentContent } from './text_extractor.ts';
 import { runHybridSystemExtraction } from './system_extractor.ts';
-import { deduplicateCandidates } from './deduplication.ts';
+import {
+  areEquivalentSystems,
+  cleanCanonicalDisplayName,
+  deduplicateCandidates,
+  isNonSystemTerm,
+  mergeDeduplicatedSystems,
+  normalizeSystemName,
+  type DeduplicatedSystem,
+} from './deduplication.ts';
 import { classifyVendor } from './vendor_classifier.ts';
 import { classifyNetworkLayerAndAdapter } from './network_classifier.ts';
 import { matchAgainstKpaCatalog } from './kpa_matcher.ts';
 import { evaluateConfidenceAndReview } from './confidence_engine.ts';
-import { resolveModelName } from './gemini_client.ts';
+import {
+  consolidateUniqueSystemsWithGemini,
+  resolveModelName,
+} from './gemini_client.ts';
 import { logProcessingStep, recordChangeLog } from '../database/db.ts';
 import type { DocumentRecord, ExtractedSystemRecord, KpaCatalogRecord } from '../types.ts';
 
@@ -28,13 +39,24 @@ export interface ProcessDocumentResult {
 }
 
 function generateNextKpaSystemId(db: Database.Database): string {
-  const row = db
-    .prepare(`SELECT system_id FROM kpa_catalog ORDER BY id DESC LIMIT 1`)
-    .get() as { system_id: string } | undefined;
-  if (!row) return 'KPA-0001';
-  const match = row.system_id.match(/(\d+)$/);
-  const nextNum = match ? Number(match[1]) + 1 : 1;
-  return `KPA-${String(nextNum).padStart(4, '0')}`;
+  const rows = db.prepare(`SELECT system_id FROM kpa_catalog`).all() as Array<{ system_id: string }>;
+  let maxNum = 0;
+  const used = new Set<string>();
+  for (const r of rows) {
+    used.add(r.system_id);
+    const match = r.system_id.match(/(\d+)$/);
+    if (match) {
+      const n = Number(match[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  let candidateNum = maxNum + 1;
+  let candidateId = `KPA-${String(candidateNum).padStart(4, '0')}`;
+  while (used.has(candidateId)) {
+    candidateNum += 1;
+    candidateId = `KPA-${String(candidateNum).padStart(4, '0')}`;
+  }
+  return candidateId;
 }
 
 /**
@@ -133,13 +155,80 @@ export async function processUploadedDocument(
       Date.now() - tLlm
     );
 
-    // Step 5: Normalization & Deduplication
+    // Step 5: Normalization, Deterministic Deduplication & Pass-3 Document-Level Semantic Consolidation
     const tDedup = Date.now();
-    const deduplicated = deduplicateCandidates(hybridReport.candidates);
+    let deduplicated: DeduplicatedSystem[] = deduplicateCandidates(hybridReport.candidates);
+    const beforePass3Count = deduplicated.length;
+
+    if (deduplicated.length >= 2 && (parsed.chunks.length > 1 || deduplicated.length >= 5)) {
+      try {
+        const groups = await consolidateUniqueSystemsWithGemini({
+          filename: parsed.filename,
+          model: modelUsed,
+          items: deduplicated.map((item, index) => ({
+            index,
+            system_name: item.system_name,
+            expanded_name: item.expanded_name,
+            vendor: item.vendor,
+            network_layer: item.network_layer,
+            version_detected: item.version_detected,
+          })),
+        });
+
+        const consumed = new Set<number>();
+        const consolidated: DeduplicatedSystem[] = [];
+
+        for (const group of groups) {
+          const validIndices = group.indices.filter(
+            (idx) => idx >= 0 && idx < deduplicated.length && !consumed.has(idx)
+          );
+          if (validIndices.length === 0) continue;
+          for (const idx of validIndices) consumed.add(idx);
+          if (group.drop_as_non_system) continue;
+          if (isNonSystemTerm(group.canonical_name)) continue;
+
+          let merged = deduplicated[validIndices[0]];
+          for (let i = 1; i < validIndices.length; i++) {
+            merged = mergeDeduplicatedSystems(merged, deduplicated[validIndices[i]], group.canonical_name);
+          }
+          if (validIndices.length === 1 && group.canonical_name.trim()) {
+            const cleaned = cleanCanonicalDisplayName(group.canonical_name);
+            merged = {
+              ...merged,
+              system_name: cleaned,
+              normalized_system_name: normalizeSystemName(cleaned),
+            };
+          }
+          consolidated.push(merged);
+        }
+
+        // Preserve any index omitted by Gemini so consolidation can never drop a real system
+        for (let idx = 0; idx < deduplicated.length; idx++) {
+          if (!consumed.has(idx)) {
+            consolidated.push(deduplicated[idx]);
+          }
+        }
+
+        // Final deterministic equivalence safeguard after semantic merge
+        const finalUnique: DeduplicatedSystem[] = [];
+        for (const item of consolidated) {
+          const dupIdx = finalUnique.findIndex((existing) => areEquivalentSystems(existing, item));
+          if (dupIdx === -1) {
+            finalUnique.push(item);
+          } else {
+            finalUnique[dupIdx] = mergeDeduplicatedSystems(finalUnique[dupIdx], item);
+          }
+        }
+        deduplicated = finalUnique;
+      } catch {
+        // Fallback safely to deterministic deduplication if consolidation call hits transient error
+      }
+    }
+
     pushLog(
       'Normalization & Deduplication',
       'SUCCESS',
-      `Consolidated ${hybridReport.candidates.length} verified mention(s) into ${deduplicated.length} unique canonical telecom system(s).`,
+      `Consolidated ${hybridReport.candidates.length} verified mention(s) into ${deduplicated.length} strictly unique canonical telecom system(s)${beforePass3Count > deduplicated.length ? ` (Pass-3 semantic merge collapsed ${beforePass3Count - deduplicated.length} cross-chunk alias duplicate(s))` : ''}.`,
       Date.now() - tDedup
     );
 
@@ -209,6 +298,7 @@ export async function processUploadedDocument(
         const kpaMatch = matchAgainstKpaCatalog(catalogRows, {
           system_name: item.system_name,
           normalized_system_name: item.normalized_system_name,
+          expanded_name: item.expanded_name,
           vendor: vendorResult.vendor,
           network_layer: layerResult.networkLayer,
           adapter_category: layerResult.adapterCategory,
@@ -216,15 +306,23 @@ export async function processUploadedDocument(
           version_detected: item.version_detected,
         });
 
-        // If matched KPA catalog record already has a valid network layer and extracted layer is unresolved, inherit it
-        if (
-          (layerResult.networkLayer === 'Requires Review' || layerResult.networkLayer === 'Other / Unknown') &&
-          kpaMatch.matchedRecord &&
-          kpaMatch.matchedRecord.network_layer !== 'Requires Review' &&
-          kpaMatch.matchedRecord.network_layer !== 'Other / Unknown'
-        ) {
-          layerResult.networkLayer = kpaMatch.matchedRecord.network_layer;
-          layerResult.needsReview = false;
+        // If matched KPA catalog record already has a valid network layer or adapter, inherit when unresolved
+        if (kpaMatch.matchedRecord) {
+          if (
+            (layerResult.networkLayer === 'Requires Review' || layerResult.networkLayer === 'Other / Unknown') &&
+            kpaMatch.matchedRecord.network_layer !== 'Requires Review' &&
+            kpaMatch.matchedRecord.network_layer !== 'Other / Unknown'
+          ) {
+            layerResult.networkLayer = kpaMatch.matchedRecord.network_layer;
+            layerResult.needsReview = false;
+          }
+          if (
+            vendorResult.vendor === 'Unknown' &&
+            kpaMatch.matchedRecord.vendor &&
+            kpaMatch.matchedRecord.vendor !== 'Unknown'
+          ) {
+            vendorResult.vendor = kpaMatch.matchedRecord.vendor;
+          }
         }
 
         const confidenceEval = evaluateConfidenceAndReview({
@@ -237,21 +335,13 @@ export async function processUploadedDocument(
           occurrenceCount: item.occurrence_count,
         });
 
-        // Confirm valid classified telecom systems as VERIFIED rather than flagging every row
-        let finalVerificationStatus: 'VERIFIED' | 'FLAGGED' =
-          item.verification_status === 'FLAGGED' ? 'FLAGGED' : 'VERIFIED';
-        if (
+        // Confirm well-classified telecom systems as VERIFIED; flag genuinely ambiguous/incomplete ones as FLAGGED (Needs Review)
+        const hasValidLayer =
           layerResult.networkLayer !== 'Requires Review' &&
-          layerResult.networkLayer !== 'Other / Unknown'
-        ) {
-          finalVerificationStatus = 'VERIFIED';
-        } else if (
-          layerResult.networkLayer === 'Requires Review' &&
-          vendorResult.vendor === 'Unknown' &&
-          confidenceEval.confidenceBand === 'Low'
-        ) {
-          finalVerificationStatus = 'FLAGGED';
-        }
+          layerResult.networkLayer !== 'Other / Unknown';
+        const hasKnownVendor = vendorResult.vendor !== 'Unknown' && vendorResult.vendor !== 'Other / Unknown';
+        const finalVerificationStatus: 'VERIFIED' | 'FLAGGED' =
+          hasValidLayer && hasKnownVendor ? 'VERIFIED' : 'FLAGGED';
 
         if (finalVerificationStatus === 'VERIFIED') verifiedCount += 1;
         else flaggedCount += 1;
@@ -260,9 +350,10 @@ export async function processUploadedDocument(
         else if (kpaMatch.kpaStatus === 'NEW') newCount += 1;
         else if (kpaMatch.kpaStatus === 'UPDATED') updatedCount += 1;
 
-        // Automatically store NEW systems and sync UPDATED systems into Master KPA Catalog
+        // Reuse existing KPI ID on match; assign a brand-new unique KPI ID for genuinely NEW systems without duplicating
         let linkedKpaId: number | null = kpaMatch.matchedRecord?.id ?? null;
         let linkedKpaSystemId: string | null = kpaMatch.matchedRecord?.system_id ?? null;
+        let persistedKpaStatus = kpaMatch.kpaStatus;
 
         if (kpaMatch.kpaStatus === 'NEW') {
           db.prepare(
@@ -282,6 +373,7 @@ export async function processUploadedDocument(
           if (existingByNorm) {
             linkedKpaId = existingByNorm.id;
             linkedKpaSystemId = existingByNorm.system_id;
+            persistedKpaStatus = 'EXISTING';
           } else {
             const newSystemId = generateNextKpaSystemId(db);
             const aliases = item.expanded_name ? [item.expanded_name] : [];
@@ -385,7 +477,7 @@ export async function processUploadedDocument(
           `2-Pass Verified (${modelUsed} + Telecom Rules)`,
           confidenceEval.confidenceScore,
           confidenceEval.confidenceBand,
-          kpaMatch.kpaStatus,
+          persistedKpaStatus,
           linkedKpaId,
           linkedKpaSystemId,
           kpaMatch.matchConfidence,

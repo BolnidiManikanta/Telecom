@@ -211,6 +211,147 @@ export function runDeterministicUnitTests(db: Database.Database): UnitTestSuiteR
     };
   });
 
+  test('Extraction', 'Merges acronym, full-name, and suffix variants while preserving distinct models and roles', () => {
+    const deduped = deduplicateCandidates([
+      {
+        system_name: 'Ericsson Network Manager (ENM)',
+        expanded_name: 'Ericsson Network Manager',
+        vendor: 'Ericsson',
+        network_layer: 'Management Layer',
+        adapter_category: '3GPP Northbound OSS Adapter',
+        system_description: 'Unified OSS.',
+        version_detected: '22.4',
+        source_location: 'Page 1',
+        evidence_text: 'Ericsson Network Manager (ENM)',
+        llm_confidence: 0.94,
+        classification_explanation: 'Management Layer.',
+      },
+      {
+        system_name: 'Ericsson ENM',
+        expanded_name: null,
+        vendor: 'Ericsson',
+        network_layer: 'Management Layer',
+        adapter_category: '3GPP Northbound OSS Adapter',
+        system_description: 'OSS.',
+        version_detected: null,
+        source_location: 'Page 3',
+        evidence_text: 'Ericsson ENM collects KPIs.',
+        llm_confidence: 0.92,
+        classification_explanation: 'Management Layer.',
+      },
+      {
+        system_name: 'Cisco ASR 9000 Series Router',
+        expanded_name: null,
+        vendor: 'Cisco',
+        network_layer: 'IP Layer',
+        adapter_category: 'Streaming Telemetry (gNMI) Adapter',
+        system_description: 'Edge router.',
+        version_detected: null,
+        source_location: 'Page 2',
+        evidence_text: 'Cisco ASR 9000 Series Router',
+        llm_confidence: 0.93,
+        classification_explanation: 'IP Layer.',
+      },
+      {
+        system_name: 'Cisco ASR9000',
+        expanded_name: null,
+        vendor: 'Cisco',
+        network_layer: 'IP Layer',
+        adapter_category: 'Streaming Telemetry (gNMI) Adapter',
+        system_description: 'Edge router.',
+        version_detected: '7.5.2',
+        source_location: 'Page 5',
+        evidence_text: 'Cisco ASR9000 7.5.2',
+        llm_confidence: 0.95,
+        classification_explanation: 'IP Layer.',
+      },
+      {
+        system_name: 'Cisco ASR 1000 Router',
+        expanded_name: null,
+        vendor: 'Cisco',
+        network_layer: 'IP Layer',
+        adapter_category: 'NETCONF / YANG Adapter',
+        system_description: 'Aggregation router.',
+        version_detected: null,
+        source_location: 'Page 2',
+        evidence_text: 'Cisco ASR 1000 Router',
+        llm_confidence: 0.91,
+        classification_explanation: 'IP Layer.',
+      },
+      {
+        system_name: 'Nokia 7250 IXR',
+        expanded_name: null,
+        vendor: 'Nokia',
+        network_layer: 'IP Layer',
+        adapter_category: 'NETCONF / YANG Adapter',
+        system_description: 'Interconnect router.',
+        version_detected: null,
+        source_location: 'Page 4',
+        evidence_text: 'Nokia 7250 IXR',
+        llm_confidence: 0.92,
+        classification_explanation: 'IP Layer.',
+      },
+      {
+        system_name: 'Nokia 7250 Interconnect Router',
+        expanded_name: null,
+        vendor: 'Nokia',
+        network_layer: 'IP Layer',
+        adapter_category: 'NETCONF / YANG Adapter',
+        system_description: 'Interconnect router.',
+        version_detected: null,
+        source_location: 'Page 6',
+        evidence_text: 'Nokia 7250 Interconnect Router',
+        llm_confidence: 0.93,
+        classification_explanation: 'IP Layer.',
+      },
+      {
+        system_name: 'Ericsson PGW',
+        expanded_name: 'Packet Data Network Gateway',
+        vendor: 'Ericsson',
+        network_layer: 'Core Layer',
+        adapter_category: 'REST / OpenAPI Adapter',
+        system_description: 'PDN Gateway.',
+        version_detected: null,
+        source_location: 'Page 7',
+        evidence_text: 'Ericsson PGW',
+        llm_confidence: 0.9,
+        classification_explanation: 'Core Layer.',
+      },
+      {
+        system_name: 'Ericsson SGW',
+        expanded_name: 'Serving Gateway',
+        vendor: 'Ericsson',
+        network_layer: 'Core Layer',
+        adapter_category: 'REST / OpenAPI Adapter',
+        system_description: 'Serving Gateway.',
+        version_detected: null,
+        source_location: 'Page 7',
+        evidence_text: 'Ericsson SGW',
+        llm_confidence: 0.9,
+        classification_explanation: 'Core Layer.',
+      },
+    ]);
+
+    // Expected 6 unique systems: Ericsson ENM, Cisco ASR 9000, Cisco ASR 1000, Nokia 7250 IXR, Ericsson PGW, Ericsson SGW
+    const pass = deduped.length === 6;
+    return {
+      pass,
+      details: `Collapsed 9 mentions (with aliases & distinct models) into ${deduped.length} unique systems: ${deduped.map((d) => d.system_name).join(', ')}.`,
+    };
+  });
+
+  test('Extraction', 'Allows acronym-expanded system names during grounding check while blocking hallucinations', () => {
+    const chunk = 'Regional core connects ENM, PGW, and 7250 IXR nodes across Metro POPs.';
+    const okEnm = isGroundedInChunk('Ericsson Network Manager (ENM)', chunk, 'Regional core connects ENM');
+    const okIxr = isGroundedInChunk('Nokia 7250 Interconnect Router', chunk, '7250 IXR nodes');
+    const blockedHallucination = !isGroundedInChunk('Juniper QFX9999 Switch', chunk, 'unmentioned');
+    const pass = okEnm && okIxr && blockedHallucination;
+    return {
+      pass,
+      details: `ENM expanded grounded=${okEnm}, 7250 expanded grounded=${okIxr}, hallucination blocked=${blockedHallucination}.`,
+    };
+  });
+
   // Suite 2: Vendor & Network Layer Classification
   test('Classification', 'Identifies Nokia, Cisco, Ericsson, Huawei, ZTE, Juniper accurately', () => {
     const cases = [
@@ -315,6 +456,60 @@ export function runDeterministicUnitTests(db: Database.Database): UnitTestSuiteR
     };
   });
 
+  test('KPA Matching', 'Never maps distinct models or Unknown-vendor systems to unrelated existing KPI IDs', () => {
+    const asr1000 = matchAgainstKpaCatalog(catalog, {
+      system_name: 'Cisco ASR 1000 Router',
+      vendor: 'Cisco',
+      network_layer: 'IP Layer',
+      adapter_category: 'NETCONF / YANG Adapter',
+      version_detected: null,
+    });
+    const unknownMme = matchAgainstKpaCatalog(catalog, {
+      system_name: 'MME',
+      vendor: 'Unknown',
+      network_layer: 'Core Layer',
+      adapter_category: 'General Mediation Adapter',
+      version_detected: null,
+    });
+    const nokiaNewModel = matchAgainstKpaCatalog(catalog, {
+      system_name: 'Nokia 7250 IXR',
+      vendor: 'Nokia',
+      network_layer: 'IP Layer',
+      adapter_category: 'NETCONF / YANG Adapter',
+      version_detected: null,
+    });
+    const ericssonEnmExpanded = matchAgainstKpaCatalog(catalog, {
+      system_name: 'Ericsson Network Manager (ENM)',
+      expanded_name: 'Ericsson Network Manager',
+      vendor: 'Ericsson',
+      network_layer: 'Management Layer',
+      adapter_category: '3GPP Northbound OSS Adapter',
+      version_detected: '22.4',
+    });
+    const ciscoAsr9kVariant = matchAgainstKpaCatalog(catalog, {
+      system_name: 'Cisco ASR 9000 Series Router',
+      vendor: 'Cisco',
+      network_layer: 'IP Layer',
+      adapter_category: 'Streaming Telemetry (gNMI) Adapter',
+      version_detected: '7.5.2',
+    });
+    const pass =
+      asr1000.kpaStatus === 'NEW' &&
+      asr1000.matchedRecord === null &&
+      unknownMme.kpaStatus === 'NEW' &&
+      unknownMme.matchedRecord === null &&
+      nokiaNewModel.kpaStatus === 'NEW' &&
+      nokiaNewModel.matchedRecord === null &&
+      ericssonEnmExpanded.kpaStatus === 'EXISTING' &&
+      ericssonEnmExpanded.matchedRecord?.system_id === 'KPA-0007' &&
+      ciscoAsr9kVariant.kpaStatus === 'EXISTING' &&
+      ciscoAsr9kVariant.matchedRecord?.system_id === 'KPA-0005';
+    return {
+      pass,
+      details: `ASR1000=${asr1000.kpaStatus}, UnknownMME=${unknownMme.kpaStatus}, Nokia7250=${nokiaNewModel.kpaStatus}, ENM=${ericssonEnmExpanded.matchedRecord?.system_id}, ASR9K=${ciscoAsr9kVariant.matchedRecord?.system_id}`,
+    };
+  });
+
   test('Confidence & Review', 'Routes ambiguous / UPDATED items to manual review queue', () => {
     const match = matchAgainstKpaCatalog(catalog, {
       system_name: 'Cisco ASR9000',
@@ -388,7 +583,10 @@ export async function runLiveGeminiBenchmark(
   });
 
   const grounded = audited.filter(
-    (c) => c.system_name && !isNonSystemTerm(c.system_name) && isGroundedInChunk(c.system_name, BENCHMARK_DOCUMENT)
+    (c) =>
+      c.system_name &&
+      !isNonSystemTerm(c.system_name) &&
+      isGroundedInChunk(c.system_name, BENCHMARK_DOCUMENT, c.evidence_text)
   );
 
   const deduped = deduplicateCandidates(grounded);

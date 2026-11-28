@@ -6,13 +6,24 @@ import { recordChangeLog } from '../database/db.ts';
 import type { ExtractedSystemRecord, KpaCatalogRecord } from '../types.ts';
 
 function generateNextKpaSystemId(db: Database.Database): string {
-  const row = db
-    .prepare(`SELECT system_id FROM kpa_catalog ORDER BY id DESC LIMIT 1`)
-    .get() as { system_id: string } | undefined;
-  if (!row) return 'KPA-0001';
-  const match = row.system_id.match(/(\d+)$/);
-  const nextNum = match ? Number(match[1]) + 1 : 1;
-  return `KPA-${String(nextNum).padStart(4, '0')}`;
+  const rows = db.prepare(`SELECT system_id FROM kpa_catalog`).all() as Array<{ system_id: string }>;
+  let maxNum = 0;
+  const used = new Set<string>();
+  for (const r of rows) {
+    used.add(r.system_id);
+    const match = r.system_id.match(/(\d+)$/);
+    if (match) {
+      const n = Number(match[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  let candidateNum = maxNum + 1;
+  let candidateId = `KPA-${String(candidateNum).padStart(4, '0')}`;
+  while (used.has(candidateId)) {
+    candidateNum += 1;
+    candidateId = `KPA-${String(candidateNum).padStart(4, '0')}`;
+  }
+  return candidateId;
 }
 
 export function createKpaCatalogEntry(
@@ -642,12 +653,24 @@ export async function revalidateExtractedSystem(
     occurrenceCount: 1,
   });
 
-  if (nextLayer === 'Requires Review' || nextLayer === 'Other / Unknown') {
+  if (
+    nextLayer === 'Requires Review' ||
+    nextLayer === 'Other / Unknown' ||
+    nextVendor === 'Unknown'
+  ) {
     verStatus = 'FLAGGED';
   }
 
+  // Preserve NEW classification when revalidating a newly discovered system already linked to its own auto-created KPI ID
+  const effectiveKpaStatus =
+    existing.kpa_status === 'NEW' &&
+    existing.matched_kpa_id !== null &&
+    kpaMatch.matchedRecord?.id === existing.matched_kpa_id
+      ? 'NEW'
+      : kpaMatch.kpaStatus;
+
   const nextReviewStatus =
-    existing.review_status === 'APPROVED' && kpaMatch.kpaStatus === 'EXISTING'
+    existing.review_status === 'APPROVED' && effectiveKpaStatus === 'EXISTING'
       ? 'APPROVED'
       : verStatus === 'FLAGGED'
       ? 'PENDING'
@@ -682,7 +705,7 @@ export async function revalidateExtractedSystem(
       nextVersion,
       conf.confidenceScore,
       conf.confidenceBand,
-      kpaMatch.kpaStatus,
+      effectiveKpaStatus,
       kpaMatch.matchedRecord?.id ?? null,
       kpaMatch.matchedRecord?.system_id ?? null,
       kpaMatch.matchConfidence,

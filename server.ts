@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { APP_CONFIG } from './server/config.ts';
 import { configureSystemTlsAndProxy } from './server/utils/system_ca.ts';
 import { getDb, SAMPLE_DOCUMENTS, recordChangeLog } from './server/database/db.ts';
-import { normalizeSystemName } from './server/modules/deduplication.ts';
+import { areEquivalentSystems, normalizeSystemName } from './server/modules/deduplication.ts';
 import { processUploadedDocument } from './server/modules/document_processor.ts';
 import {
   approveExtractedSystemToCatalog,
@@ -23,11 +23,13 @@ import { runDeterministicUnitTests, runLiveGeminiBenchmark } from './server/modu
 import type {
   AdapterCategoryRecord,
   ChangeLogRecord,
+  DisplayMatchStatus,
   DocumentRecord,
   ExtractedSystemRecord,
   KpaCatalogRecord,
   NetworkLayerRecord,
   ProcessingHistoryRecord,
+  SystemType,
   VendorRecord,
 } from './server/types.ts';
 
@@ -119,11 +121,68 @@ async function startServer() {
     });
   });
 
+  // Compute authoritative System Type (OLD/NEW) and display Match Status from actual KPI Catalogue matching
+  function enrichExtractedRow<
+    T extends {
+      kpa_status: string;
+      matched_kpa_system_id?: string | null;
+      network_layer: string;
+      kpa_existing_layer?: string | null;
+      vendor?: string;
+      verification_status?: string;
+      review_status?: string;
+    },
+  >(row: T): T & { system_type: SystemType; match_status: DisplayMatchStatus } {
+    const resolvedLayer =
+      row.network_layer &&
+      row.network_layer !== 'Requires Review' &&
+      row.network_layer !== 'Other / Unknown'
+        ? row.network_layer
+        : row.kpa_existing_layer &&
+          row.kpa_existing_layer !== 'Requires Review' &&
+          row.kpa_existing_layer !== 'Other / Unknown'
+        ? row.kpa_existing_layer
+        : row.network_layer;
+
+    // Based on actual KPI Catalogue matching:
+    // Matched an existing Master KPI Catalogue entry (EXISTING/UPDATED) -> OLD
+    // Newly identified without an existing Master KPI Catalogue match -> NEW
+    const system_type: SystemType =
+      row.kpa_status === 'NEW' || !row.matched_kpa_system_id ? 'NEW' : 'OLD';
+
+    const layerUnresolved =
+      !resolvedLayer ||
+      resolvedLayer === 'Requires Review' ||
+      resolvedLayer === 'Other / Unknown';
+    const vendorUnknown = !row.vendor || row.vendor.trim() === '' || row.vendor === 'Unknown';
+    const flaggedPending =
+      row.verification_status === 'FLAGGED' && row.review_status !== 'APPROVED';
+
+    let match_status: DisplayMatchStatus;
+    if (layerUnresolved || vendorUnknown || flaggedPending) {
+      match_status = 'Needs Review';
+    } else if (system_type === 'OLD') {
+      match_status = 'Existing Match';
+    } else {
+      match_status = 'New System';
+    }
+
+    return {
+      ...row,
+      network_layer: resolvedLayer,
+      system_type,
+      match_status,
+    };
+  }
+
   // Deduplicate extracted systems across documents so every unique telecom system appears once
   function deduplicateExtractedRows<
     T extends {
-      system_name?: string;
+      system_name: string;
+      expanded_name?: string | null;
+      vendor?: string;
       normalized_system_name: string;
+      kpa_status: string;
       matched_kpa_system_id?: string | null;
       network_layer: string;
       kpa_existing_layer?: string | null;
@@ -131,48 +190,33 @@ async function startServer() {
       confidence_score?: number;
       review_status?: string;
     },
-  >(rows: T[]): T[] {
-    const seen = new Map<string, T>();
+  >(rows: T[]): Array<T & { system_type: SystemType; match_status: DisplayMatchStatus }> {
+    const unique: Array<T & { system_type: SystemType; match_status: DisplayMatchStatus }> = [];
     for (const row of rows) {
-      const canonicalNorm = row.system_name
-        ? normalizeSystemName(row.system_name) || row.normalized_system_name
-        : row.normalized_system_name;
-      const key = canonicalNorm
-        ? `norm:${canonicalNorm}`
-        : row.matched_kpa_system_id
-        ? `kpa:${row.matched_kpa_system_id}`
-        : `raw:${row.normalized_system_name}`;
-      const resolvedLayer =
-        row.network_layer &&
-        row.network_layer !== 'Requires Review' &&
-        row.network_layer !== 'Other / Unknown'
-          ? row.network_layer
-          : row.kpa_existing_layer &&
-            row.kpa_existing_layer !== 'Requires Review' &&
-            row.kpa_existing_layer !== 'Other / Unknown'
-          ? row.kpa_existing_layer
-          : row.network_layer;
+      const enrichedRow = enrichExtractedRow(row);
+      const existingIdx = unique.findIndex(
+        (existing) =>
+          (existing.matched_kpa_system_id &&
+            enrichedRow.matched_kpa_system_id &&
+            existing.matched_kpa_system_id === enrichedRow.matched_kpa_system_id) ||
+          areEquivalentSystems(existing, enrichedRow, { strictCatalogMatch: true })
+      );
 
-      const normalizedRow = { ...row, network_layer: resolvedLayer };
-      const existing = seen.get(key);
-      if (!existing) {
-        seen.set(key, normalizedRow);
+      if (existingIdx === -1) {
+        unique.push(enrichedRow);
       } else {
-        // Prefer verified record with a resolved network layer and higher confidence
-        const existingScore =
-          (existing.verification_status === 'VERIFIED' ? 2 : 0) +
-          (existing.network_layer !== 'Requires Review' ? 2 : 0) +
-          (existing.confidence_score ?? 0);
-        const incomingScore =
-          (normalizedRow.verification_status === 'VERIFIED' ? 2 : 0) +
-          (normalizedRow.network_layer !== 'Requires Review' ? 2 : 0) +
-          (normalizedRow.confidence_score ?? 0);
-        if (incomingScore > existingScore) {
-          seen.set(key, normalizedRow);
+        const existing = unique[existingIdx];
+        // Rows arrive newest-first; only replace with an older row if the newer row is unresolved while the older is resolved
+        const existingResolved =
+          existing.network_layer !== 'Requires Review' && existing.network_layer !== 'Other / Unknown';
+        const incomingResolved =
+          enrichedRow.network_layer !== 'Requires Review' && enrichedRow.network_layer !== 'Other / Unknown';
+        if (incomingResolved && !existingResolved) {
+          unique[existingIdx] = enrichedRow;
         }
       }
     }
-    return Array.from(seen.values());
+    return unique;
   }
 
   // --- Dashboard Metrics & Analytics ---
@@ -455,7 +499,9 @@ async function startServer() {
       .all(...params) as Array<ExtractedSystemRecord & { kpa_existing_layer?: string | null }>;
 
     const includeDuplicates = req.query.includeDuplicates === 'true';
-    const systems = includeDuplicates ? rows : deduplicateExtractedRows(rows);
+    const systems = includeDuplicates
+      ? rows.map((row) => enrichExtractedRow(row))
+      : deduplicateExtractedRows(rows);
 
     res.json({ systems });
   });
@@ -574,24 +620,29 @@ async function startServer() {
       .prepare(`SELECT * FROM kpa_catalog ${whereSql} ${orderSql}`)
       .all(...params) as KpaCatalogRecord[];
 
-    const seenCatalog = new Map<string, KpaCatalogRecord>();
+    const uniqueCatalog: KpaCatalogRecord[] = [];
     for (const rec of rawRecords) {
-      const key = normalizeSystemName(rec.system_name) || rec.normalized_system_name;
-      const existing = seenCatalog.get(key);
-      if (!existing) {
-        seenCatalog.set(key, rec);
+      const existingIdx = uniqueCatalog.findIndex(
+        (existing) =>
+          (normalizeSystemName(existing.system_name) || existing.normalized_system_name) ===
+            (normalizeSystemName(rec.system_name) || rec.normalized_system_name) ||
+          areEquivalentSystems(existing, rec, { strictCatalogMatch: true })
+      );
+      if (existingIdx === -1) {
+        uniqueCatalog.push(rec);
       } else {
+        const existing = uniqueCatalog[existingIdx];
         const existingResolved =
           existing.network_layer !== 'Requires Review' && existing.network_layer !== 'Other / Unknown';
         const incomingResolved =
           rec.network_layer !== 'Requires Review' && rec.network_layer !== 'Other / Unknown';
         if (incomingResolved && !existingResolved) {
-          seenCatalog.set(key, rec);
+          uniqueCatalog[existingIdx] = rec;
         }
       }
     }
 
-    res.json({ catalog: Array.from(seenCatalog.values()) });
+    res.json({ catalog: uniqueCatalog });
   });
 
   app.post('/api/kpa-catalog', (req, res) => {

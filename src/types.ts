@@ -1,4 +1,6 @@
 export type KpaStatus = 'EXISTING' | 'NEW' | 'UPDATED';
+export type SystemType = 'OLD' | 'NEW';
+export type DisplayMatchStatus = 'Existing Match' | 'New System' | 'Needs Review';
 export type ConfidenceBand = 'High' | 'Medium' | 'Low';
 export type ReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'AUTO_VALIDATED';
 export type VerificationStatus = 'VERIFIED' | 'FLAGGED' | 'UNVERIFIED';
@@ -111,6 +113,8 @@ export interface ExtractedSystemItem {
   kpa_existing_description?: string | null;
   review_reason?: string | null;
   review_priority?: 'HIGH' | 'MEDIUM' | 'LOW' | null;
+  system_type?: SystemType;
+  match_status?: DisplayMatchStatus;
 }
 
 export interface KpaCatalogRecord {

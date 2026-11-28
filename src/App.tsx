@@ -9,6 +9,7 @@ import {
 import {
   deleteDocument,
   fetchDashboard,
+  fetchDocuments,
   fetchExtractedSystems,
   fetchMeta,
   triggerReportDownload,
@@ -23,6 +24,7 @@ import { EvaluationView } from './components/EvaluationView';
 import type {
   AppMeta,
   DashboardData,
+  DocumentRecord,
   ExtractedSystemItem,
   ProcessDocumentResult,
 } from './types';
@@ -77,6 +79,8 @@ export default function App() {
   const [meta, setMeta] = useState<AppMeta | null>(null);
   const [selectedModel, setSelectedModel] = useState('gemini-4-hydrogen');
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [selectedDocumentId, setSelectedDocumentId] = useState<number | 'ALL'>('ALL');
   const [extractedSystems, setExtractedSystems] = useState<ExtractedSystemItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -100,20 +104,24 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [metaRes, dashRes, sysRes] = await Promise.all([
+      const [metaRes, dashRes, docsRes, sysRes] = await Promise.all([
         fetchMeta(),
         fetchDashboard(),
-        fetchExtractedSystems(),
+        fetchDocuments(),
+        fetchExtractedSystems(
+          selectedDocumentId === 'ALL' ? undefined : { documentId: selectedDocumentId }
+        ),
       ]);
       setMeta(metaRes);
       setDashboard(dashRes);
+      setDocuments(docsRes.documents);
       setExtractedSystems(sysRes.systems);
     } catch {
       // handled cleanly by empty states
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedDocumentId]);
 
   useEffect(() => {
     fetchMeta()
@@ -139,6 +147,9 @@ export default function App() {
   const handleDeleteDocument = async (docId: number) => {
     try {
       await deleteDocument(docId);
+      if (selectedDocumentId === docId) {
+        setSelectedDocumentId('ALL');
+      }
       handleDataMutated('Removed document and associated extracted systems.');
     } catch {
       showToast('Failed to remove document.');
@@ -152,6 +163,11 @@ export default function App() {
       (sum, r) => sum + (r.summary.catalogStored ?? 0) + (r.summary.catalogUpdated ?? 0),
       0
     );
+    if (results.length === 1 && results[0]?.document?.id) {
+      setSelectedDocumentId(results[0].document.id);
+    } else if (results.length > 1) {
+      setSelectedDocumentId('ALL');
+    }
     setActiveStep(1);
     handleDataMutated(
       `Extracted ${totalFound} system${totalFound === 1 ? '' : 's'} from ${results.length} document${results.length === 1 ? '' : 's'}${stored > 0 ? ` (${stored} synced to KPI Catalogue)` : ''}.`
@@ -280,6 +296,9 @@ export default function App() {
             systems={extractedSystems}
             loading={loading}
             documentCount={dashboard?.kpis.totalDocuments ?? 0}
+            documents={documents}
+            selectedDocumentId={selectedDocumentId}
+            onSelectDocument={setSelectedDocumentId}
             modelDisplayName={modelDisplayName}
             processingTimeLabel={processingTimeLabel}
             onSelectSystem={(sys) => setInspectedSystem(sys)}
@@ -301,6 +320,9 @@ export default function App() {
             loading={loading}
             meta={meta}
             selectedModel={selectedModel}
+            documents={documents}
+            selectedDocumentId={selectedDocumentId}
+            onSelectDocument={setSelectedDocumentId}
             onSelectSystem={(sys) => setInspectedSystem(sys)}
             onDataMutated={handleDataMutated}
             onOpenUpload={() => openIngest(true)}

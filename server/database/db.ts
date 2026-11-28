@@ -416,7 +416,7 @@ function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
       .prepare(
         `SELECT es.id, es.system_name, es.normalized_system_name, es.expanded_name, es.vendor,
                 es.network_layer, es.adapter_category, es.system_description, es.evidence_text,
-                es.classification_explanation, es.verification_status,
+                es.classification_explanation, es.verification_status, es.review_status,
                 kc.network_layer as kpa_layer
          FROM extracted_systems es
          LEFT JOIN kpa_catalog kc ON kc.id = es.matched_kpa_id
@@ -434,6 +434,7 @@ function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
       evidence_text: string;
       classification_explanation: string;
       verification_status: string;
+      review_status: string;
       kpa_layer: string | null;
     }>;
 
@@ -449,11 +450,13 @@ function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
 
     for (const row of allExtracted) {
       const nextNorm = normalizeSystemName(row.system_name) || row.normalized_system_name;
+      const hasKnownVendor = Boolean(row.vendor && row.vendor.trim() && row.vendor !== 'Unknown');
       const needsLayerOrStatusFix =
         row.network_layer === 'Requires Review' ||
         row.network_layer === 'Other / Unknown' ||
         !row.network_layer ||
         row.verification_status !== 'VERIFIED' ||
+        (!hasKnownVendor && row.review_status !== 'APPROVED') ||
         nextNorm !== row.normalized_system_name;
 
       if (!needsLayerOrStatusFix) continue;
@@ -469,10 +472,12 @@ function repairExistingCatalogAndExtractedSystems(db: Database.Database): void {
         kpaMatchedLayer: row.kpa_layer,
       });
       const resolvedLayer = classified.networkLayer;
+      const hasValidLayer =
+        resolvedLayer !== 'Requires Review' && resolvedLayer !== 'Other / Unknown';
       const nextStatus =
-        resolvedLayer !== 'Requires Review' && resolvedLayer !== 'Other / Unknown'
+        row.review_status === 'APPROVED' || (hasValidLayer && hasKnownVendor)
           ? 'VERIFIED'
-          : row.verification_status;
+          : 'FLAGGED';
 
       if (
         nextNorm !== row.normalized_system_name ||

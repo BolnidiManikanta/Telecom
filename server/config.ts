@@ -24,8 +24,8 @@ export const APP_CONFIG = {
   supportedModels: SUPPORTED_MODELS,
   maxFileSizeBytes: 20 * 1024 * 1024, // 20 MB per file
   maxFilesPerUpload: 12,
-  chunkSizeChars: 11000,
-  chunkOverlapChars: 600,
+  chunkSizeChars: 6500,
+  chunkOverlapChars: 750,
   allowedExtensions: new Set([
     '.pdf',
     '.xlsx',

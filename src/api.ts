@@ -2,6 +2,7 @@ import type {
   AppMeta,
   ChangeLogRecord,
   DashboardData,
+  DocumentRecord,
   ExtractedSystemItem,
   KpaCatalogRecord,
   LiveBenchmarkReport,
@@ -29,6 +30,11 @@ export async function fetchMeta(): Promise<AppMeta> {
 export async function fetchDashboard(): Promise<DashboardData> {
   const res = await fetch('/api/dashboard');
   return handleJsonResponse<DashboardData>(res);
+}
+
+export async function fetchDocuments(): Promise<{ documents: DocumentRecord[] }> {
+  const res = await fetch('/api/documents');
+  return handleJsonResponse<{ documents: DocumentRecord[] }>(res);
 }
 
 export async function uploadDocuments(

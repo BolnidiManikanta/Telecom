@@ -196,10 +196,34 @@ export function SystemInspectorDrawer({
           {/* Verification & Revalidation Audit */}
           <div className="border border-[#D4E6D4] rounded-xl p-4 bg-[#F3F9F3] space-y-2.5">
             <div className="flex items-center justify-between gap-3">
-              <div className="text-xs font-semibold text-[#11181C]">
-                Status:{' '}
-                <span className="text-[#157A34]">
-                  {current.verification_status === 'VERIFIED' ? 'Confirmed' : current.verification_status}
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#11181C]">
+                <span>Status:</span>
+                <span
+                  className={
+                    (current.match_status ||
+                      (current.verification_status === 'FLAGGED' ? 'Needs Review' : 'Existing Match')) ===
+                    'Needs Review'
+                      ? 'text-[#92400E]'
+                      : 'text-[#157A34]'
+                  }
+                >
+                  {current.match_status ||
+                    (current.verification_status === 'FLAGGED'
+                      ? 'Needs Review'
+                      : current.kpa_status === 'NEW'
+                      ? 'New System'
+                      : 'Existing Match')}
+                </span>
+                <span
+                  className={
+                    (current.system_type ?? (current.kpa_status === 'NEW' || !current.matched_kpa_system_id ? 'NEW' : 'OLD')) ===
+                    'NEW'
+                      ? 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-[#E4F4E4] text-[#157A34] border border-[#C6E5C6]'
+                      : 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-[#F1F1EE] text-[#4B5563] border border-[#DCDAD2]'
+                  }
+                >
+                  {current.system_type ??
+                    (current.kpa_status === 'NEW' || !current.matched_kpa_system_id ? 'NEW' : 'OLD')}
                 </span>
               </div>
               <button

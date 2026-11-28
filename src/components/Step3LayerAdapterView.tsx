@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Loader2,
+  PlusCircle,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -9,7 +11,13 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { revalidateAllSystemsApi } from '../api';
-import type { AppMeta, ExtractedSystemItem } from '../types';
+import type {
+  AppMeta,
+  DisplayMatchStatus,
+  DocumentRecord,
+  ExtractedSystemItem,
+  SystemType,
+} from '../types';
 import { PaginationBar } from './PaginationBar';
 
 interface Step3LayerAdapterViewProps {
@@ -17,6 +25,9 @@ interface Step3LayerAdapterViewProps {
   loading: boolean;
   meta: AppMeta | null;
   selectedModel: string;
+  documents: DocumentRecord[];
+  selectedDocumentId: number | 'ALL';
+  onSelectDocument: (docId: number | 'ALL') => void;
   onSelectSystem: (system: ExtractedSystemItem) => void;
   onDataMutated: (toastMsg: string) => void;
   onOpenUpload: () => void;
@@ -24,11 +35,39 @@ interface Step3LayerAdapterViewProps {
 
 const PAGE_SIZE = 10;
 
+function getSystemType(sys: ExtractedSystemItem): SystemType {
+  if (sys.system_type === 'OLD' || sys.system_type === 'NEW') {
+    return sys.system_type;
+  }
+  return sys.kpa_status === 'NEW' || !sys.matched_kpa_system_id ? 'NEW' : 'OLD';
+}
+
+function getMatchStatus(sys: ExtractedSystemItem): DisplayMatchStatus {
+  if (
+    sys.match_status === 'Existing Match' ||
+    sys.match_status === 'New System' ||
+    sys.match_status === 'Needs Review'
+  ) {
+    return sys.match_status;
+  }
+  const layerUnresolved =
+    !sys.network_layer ||
+    sys.network_layer === 'Requires Review' ||
+    sys.network_layer === 'Other / Unknown';
+  const vendorUnknown = !sys.vendor || sys.vendor === 'Unknown';
+  const flaggedPending = sys.verification_status === 'FLAGGED' && sys.review_status !== 'APPROVED';
+  if (layerUnresolved || vendorUnknown || flaggedPending) return 'Needs Review';
+  return getSystemType(sys) === 'OLD' ? 'Existing Match' : 'New System';
+}
+
 export function Step3LayerAdapterView({
   systems,
   loading,
   meta,
   selectedModel,
+  documents,
+  selectedDocumentId,
+  onSelectDocument,
   onSelectSystem,
   onDataMutated,
   onOpenUpload,
@@ -36,7 +75,8 @@ export function Step3LayerAdapterView({
   const [search, setSearch] = useState('');
   const [vendorFilter, setVendorFilter] = useState('ALL');
   const [layerFilter, setLayerFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'CONFIRMED' | 'NEW' | 'UPDATED' | 'EXISTING'>('ALL');
+  const [systemTypeFilter, setSystemTypeFilter] = useState<'ALL' | 'OLD' | 'NEW'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | DisplayMatchStatus>('ALL');
   const [showTools, setShowTools] = useState(false);
   const [batchRevalidating, setBatchRevalidating] = useState(false);
   const [page, setPage] = useState(1);
@@ -69,29 +109,23 @@ export function Step3LayerAdapterView({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeSystems.filter((s) => {
+      const sysType = getSystemType(s);
+      const matchStatus = getMatchStatus(s);
       if (vendorFilter !== 'ALL' && s.vendor !== vendorFilter) return false;
       if (layerFilter !== 'ALL' && s.network_layer !== layerFilter) return false;
-      if (
-        statusFilter === 'CONFIRMED' &&
-        s.network_layer === 'Requires Review'
-      ) {
-        return false;
-      }
-      if (
-        (statusFilter === 'NEW' || statusFilter === 'UPDATED' || statusFilter === 'EXISTING') &&
-        s.kpa_status !== statusFilter
-      ) {
-        return false;
-      }
+      if (systemTypeFilter !== 'ALL' && sysType !== systemTypeFilter) return false;
+      if (statusFilter !== 'ALL' && matchStatus !== statusFilter) return false;
       if (!q) return true;
       return (
         s.system_name.toLowerCase().includes(q) ||
         (s.matched_kpa_system_id || '').toLowerCase().includes(q) ||
         s.network_layer.toLowerCase().includes(q) ||
-        s.vendor.toLowerCase().includes(q)
+        s.vendor.toLowerCase().includes(q) ||
+        sysType.toLowerCase() === q ||
+        matchStatus.toLowerCase().includes(q)
       );
     });
-  }, [activeSystems, search, vendorFilter, layerFilter, statusFilter]);
+  }, [activeSystems, search, vendorFilter, layerFilter, systemTypeFilter, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -102,7 +136,7 @@ export function Step3LayerAdapterView({
     try {
       const summary = await revalidateAllSystemsApi({ useGemini, model: selectedModel });
       onDataMutated(
-        `Revalidated ${summary.totalProcessed} system(s): ${summary.verifiedCount} Confirmed (${summary.statusChangedCount} KPA status updates).`
+        `Revalidated ${summary.totalProcessed} system(s): ${summary.verifiedCount} confirmed, ${summary.flaggedCount} needs review (${summary.statusChangedCount} KPA status updates).`
       );
     } catch (err) {
       onDataMutated(err instanceof Error ? err.message : 'Batch revalidation failed.');
@@ -120,12 +154,32 @@ export function Step3LayerAdapterView({
             Extracted Systems ({filtered.length})
           </h1>
           <p className="text-[13px] text-[#5A5F6B] mt-0.5">
-            System names with KPI Catalogue, Network Layer and Adapter. Click any row to edit, approve, or revalidate.
+            System names mapped to System Type, KPI Catalogue ID, Network Layer, and Adapter. Click any row to edit or revalidate.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <div className="relative w-full sm:w-72">
+          {documents.length > 0 && (
+            <select
+              aria-label="Filter by uploaded document"
+              value={selectedDocumentId === 'ALL' ? 'ALL' : String(selectedDocumentId)}
+              onChange={(e) => {
+                const val = e.target.value;
+                onSelectDocument(val === 'ALL' ? 'ALL' : Number(val));
+                setPage(1);
+              }}
+              className="max-w-[240px] truncate px-3 py-2 text-[13px] font-medium bg-white border border-[#DCDAD2] rounded-lg text-[#1F2937] focus:outline-none focus:border-[#12352C]"
+            >
+              <option value="ALL">All Documents ({documents.length})</option>
+              {documents.map((doc) => (
+                <option key={doc.id} value={String(doc.id)}>
+                  {doc.filename} ({doc.systems_found})
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="relative w-full sm:w-64">
             <Search className="w-4 h-4 text-[#8E929D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -134,7 +188,7 @@ export function Step3LayerAdapterView({
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search system name..."
+              placeholder="Search system, KPI ID, layer..."
               className="w-full pl-9 pr-3 py-2 text-[13px] bg-white border border-[#DCDAD2] rounded-lg text-[#11181C] placeholder:text-[#8E929D] focus:outline-none focus:border-[#12352C]"
             />
           </div>
@@ -142,7 +196,11 @@ export function Step3LayerAdapterView({
           <button
             onClick={() => setShowTools((v) => !v)}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-              showTools || vendorFilter !== 'ALL' || layerFilter !== 'ALL' || statusFilter !== 'ALL'
+              showTools ||
+              vendorFilter !== 'ALL' ||
+              layerFilter !== 'ALL' ||
+              systemTypeFilter !== 'ALL' ||
+              statusFilter !== 'ALL'
                 ? 'bg-[#12352C] text-white border-[#12352C]'
                 : 'bg-white text-[#374151] border-[#DCDAD2] hover:bg-[#F5F4F0]'
             }`}
@@ -157,6 +215,19 @@ export function Step3LayerAdapterView({
       {showTools && (
         <div className="mx-6 mb-4 p-3 bg-[#FAF9F6] border border-[#E5E3DC] rounded-xl flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={systemTypeFilter}
+              onChange={(e) => {
+                setSystemTypeFilter(e.target.value as 'ALL' | 'OLD' | 'NEW');
+                setPage(1);
+              }}
+              className="text-xs font-medium border border-[#DCDAD2] rounded-lg px-2.5 py-1.5 bg-white text-[#1F2937]"
+            >
+              <option value="ALL">All System Types</option>
+              <option value="OLD">OLD (Existing KPI)</option>
+              <option value="NEW">NEW (Newly Identified)</option>
+            </select>
+
             <select
               value={layerFilter}
               onChange={(e) => {
@@ -190,7 +261,7 @@ export function Step3LayerAdapterView({
             </select>
 
             <div className="flex items-center border border-[#DCDAD2] rounded-lg overflow-hidden">
-              {(['ALL', 'CONFIRMED', 'NEW', 'UPDATED', 'EXISTING'] as const).map((st) => (
+              {(['ALL', 'Existing Match', 'New System', 'Needs Review'] as const).map((st) => (
                 <button
                   key={st}
                   onClick={() => {
@@ -203,7 +274,7 @@ export function Step3LayerAdapterView({
                       : 'bg-white text-[#5A5F6B] hover:text-[#11181C]'
                   }`}
                 >
-                  {st === 'ALL' ? 'All' : st.charAt(0) + st.slice(1).toLowerCase()}
+                  {st === 'ALL' ? 'All' : st}
                 </button>
               ))}
             </div>
@@ -269,8 +340,9 @@ export function Step3LayerAdapterView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-[#EDE8E0] text-[13px] font-semibold text-[#17191E]">
-                  <th className="py-3 pl-5 pr-3 w-20 rounded-l-md">S.No</th>
+                  <th className="py-3 pl-5 pr-3 w-16 rounded-l-md">S.No</th>
                   <th className="py-3 px-4">System Name</th>
+                  <th className="py-3 px-4 whitespace-nowrap">System Type</th>
                   <th className="py-3 px-4 whitespace-nowrap">KPI Catalogue</th>
                   <th className="py-3 px-4 whitespace-nowrap">Network Layer</th>
                   <th className="py-3 px-4 whitespace-nowrap">Adapter</th>
@@ -282,6 +354,9 @@ export function Step3LayerAdapterView({
               <tbody className="divide-y divide-[#EFECE6] text-[14px]">
                 {pageRows.map((sys, idx) => {
                   const serialNumber = (safePage - 1) * PAGE_SIZE + idx + 1;
+                  const systemType = getSystemType(sys);
+                  const matchStatus = getMatchStatus(sys);
+
                   return (
                     <tr
                       key={sys.id}
@@ -297,13 +372,24 @@ export function Step3LayerAdapterView({
                         {sys.system_name}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
+                        {systemType === 'NEW' ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-[#E4F4E4] text-[#157A34] border border-[#C6E5C6]">
+                            NEW
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-[#F1F1EE] text-[#4B5563] border border-[#DCDAD2]">
+                            OLD
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
                         {sys.matched_kpa_system_id ? (
                           <span className="inline-block font-mono text-xs font-semibold text-[#174C2B] bg-[#E5F2E5] px-2.5 py-1 rounded-md">
                             {sys.matched_kpa_system_id}
                           </span>
                         ) : (
-                          <span className="inline-block font-mono text-xs font-medium text-[#174C2B] bg-[#E5F2E5] px-2.5 py-1 rounded-md">
-                            {sys.kpa_status}
+                          <span className="inline-block font-mono text-xs font-medium text-[#6B7280] bg-[#F1F1EE] px-2.5 py-1 rounded-md">
+                            Unassigned
                           </span>
                         )}
                       </td>
@@ -314,10 +400,22 @@ export function Step3LayerAdapterView({
                         {sys.vendor}
                       </td>
                       <td className="py-3.5 pl-4 pr-5 text-right whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#E4F4E4] text-[#157A34]">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Confirmed
-                        </span>
+                        {matchStatus === 'Needs Review' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FEF3C7] text-[#92400E]">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            Needs Review
+                          </span>
+                        ) : matchStatus === 'New System' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#E4F4E4] text-[#157A34]">
+                            <PlusCircle className="w-3.5 h-3.5" />
+                            New System
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#EEF2F6] text-[#1F3A52]">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Existing Match
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

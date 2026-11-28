@@ -67,6 +67,16 @@ const SingleRevalidationZodSchema = z.object({
   verification_notes: z.string().max(600),
 });
 
+const ConsolidationResponseZodSchema = z.object({
+  unique_groups: z.array(
+    z.object({
+      canonical_name: z.string().min(2).max(120),
+      indices: z.array(z.number().int().min(0)).min(1),
+      drop_as_non_system: z.boolean().default(false),
+    })
+  ),
+});
+
 const CANDIDATE_OBJECT_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -215,6 +225,37 @@ const SINGLE_REVALIDATION_SCHEMA = {
     'confidence_score',
     'verification_notes',
   ],
+};
+
+const CONSOLIDATION_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    unique_groups: {
+      type: Type.ARRAY,
+      description:
+        'Partition of input indices into strictly unique telecom systems. Equivalent aliases/variants share one group; distinct hardware models or distinct network functions stay in separate groups.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          canonical_name: {
+            type: Type.STRING,
+            description: 'Cleanest canonical telecom system name for this unique system (no trailing version or release filler).',
+          },
+          indices: {
+            type: Type.ARRAY,
+            items: { type: Type.INTEGER },
+            description: 'Zero-based input indices belonging to this single unique system.',
+          },
+          drop_as_non_system: {
+            type: Type.BOOLEAN,
+            description: 'True ONLY if all entries in this group are corporate boilerplate, section headers, or protocols rather than a real telecom system.',
+          },
+        },
+        required: ['canonical_name', 'indices', 'drop_as_non_system'],
+      },
+    },
+  },
+  required: ['unique_groups'],
 };
 
 function isRetryableError(err: unknown): boolean {
@@ -417,42 +458,48 @@ export async function extractSystemsWithGemini(params: {
   const ai = getAiClient();
   const model = resolveModelName(params.model);
 
-  const systemInstruction = `You are a Principal Telecom Network Architect and High-Precision Inventory Extraction Engine.
-Analyze technical telecom documents, spreadsheets, configuration dumps, and network design specs and extract ONLY REAL TELECOM / NETWORK SYSTEMS, NETWORK ELEMENTS, PLATFORMS, OR MANAGEMENT/OSS/BSS SYSTEMS.
+  const systemInstruction = `You are a Principal Telecom Network Architect and High-Recall, Zero-Duplicate Inventory Extraction Engine.
+Analyze technical telecom documents, spreadsheets, configuration dumps, and network design specs and extract EVERY REAL TELECOM / NETWORK SYSTEM, NETWORK ELEMENT, HARDWARE CHASSIS, CLOUD/NFVI PLATFORM, OR MANAGEMENT/OSS/BSS SYSTEM without missing any and without emitting duplicates.
 
-STRICT EXTRACTION RULES:
-1. EXTRACT real systems: e.g., Nokia MME, Nokia AMF, Nokia SMF, Nokia One-NDS HSS, Nokia 7750 SR, Cisco ASR9000, Cisco NCS 5500, Cisco Crosswork SDN Controller, Ericsson ENM, Ericsson AirScale gNodeB, Huawei U2020, Huawei iMaster NCE-T, Huawei iMaster NCE-IP, Huawei CloudUDM, ZTE NetNumen U31, ZTE UME, Juniper MX960, Juniper PTX10008, Ciena Waveserver 5, Oracle DSR, Oracle Acme Packet 6350 SBC, Mavenir vIMS, Palo Alto PA-5450 Firewall, Fortinet FortiGate 4400F, NEC Pasolink NEO, F5 BIG-IP DNS, DNS Server, DHCP Server, AAA Server, PCRF, UPF, HSS, SDN Controller, EMS, NMS, OSS, BSS, and any previously unknown real vendor/network systems present in the text.
-2. NEVER EXTRACT non-systems:
+STRICT EXTRACTION & UNIQUENESS RULES:
+1. EXHAUSTIVE RECALL — SCAN EVERY SINGLE LINE, TABLE ROW, BULLET, HEADING, DIAGRAM LABEL, AND CAPTION:
+   - Extract ALL real telecom/network systems mentioned in the chunk: e.g., Nokia MME, Nokia AMF, Nokia SMF, Nokia One-NDS HSS, Nokia 7750 SR, Nokia 7250 IXR, Nokia AirFrame Rackmount, Nokia Airframe Datacenter Manager MantaRay, Nokia AirScale RNC, Nokia NetAct, Nokia NSP, Cisco ASR 1000, Cisco ASR9000, Cisco Catalyst 9300, Cisco NCS 5500, Cisco Crosswork SDN Controller, Ericsson ENM, Ericsson MME, Ericsson PGW, Ericsson SGW, Ericsson AirScale gNodeB, Huawei U2020, Huawei iMaster NCE-T, Huawei iMaster NCE-IP, Huawei CloudUDM, ZTE NetNumen U31, ZTE UME, Juniper MX960, Juniper PTX10008, Ciena Waveserver 5, Oracle DSR, Oracle Acme Packet 6350 SBC, Mavenir vIMS, Palo Alto PA-5450 Firewall, Fortinet FortiGate 4400F, NEC Pasolink NEO, F5 BIG-IP DNS, DNS Server, DHCP Server, AAA Server, PCRF, UPF, HSS, SDN Controller, EMS, NMS, OSS, BSS, and ANY OTHER real vendor/network systems present in the text.
+   - Do NOT skip systems that appear inside tables, parentheses, sub-bullets, integration matrices, or secondary paragraphs.
+2. STRICT ZERO-DUPLICATE CANONICALIZATION:
+   - Emit EACH distinct system ONLY ONCE in the returned array, even if it appears multiple times under slightly different spellings or abbreviations in the chunk.
+   - Merge alias variants of the same system into ONE canonical entry (e.g., if both "Ericsson Network Manager (ENM)" and "ENM" appear, emit ONE entry; if both "Cisco ASR 9000 Series Router" and "Cisco ASR9000" appear, emit ONE entry; if both "Nokia AirFrame Rackmount" and "Nokia AirFrame Rackmount Release" appear, emit ONE entry).
+   - NEVER merge genuinely distinct hardware models or distinct network functions (e.g., Cisco ASR 1000 and Cisco ASR 9000 are SEPARATE systems; Ericsson PGW and Ericsson SGW are SEPARATE systems; Nokia AMF and Nokia SMF are SEPARATE systems).
+   - Strip trailing version tags ("(v24.2)", "Release 22") and filler words ("Release", "Edition", "Standalone", "Regional ... cluster") from system_name.
+3. NEVER EXTRACT NON-SYSTEMS OR BOILERPLATE:
    - Protocols or interfaces: BGP, OSPF, IS-IS, MPLS, EVPN, SRv6, SIP, Diameter, GTP, GTP-U, PFCP, NGAP, S1AP, S6a, N1/N2/N3/N4/N6, HTTP/2, REST API, SNMP, NETCONF, YANG, gNMI, Syslog, IPsec, TLS, RADIUS, TACACS+.
-   - Standalone vendor names with no system (e.g., just "Nokia" or "Cisco").
+   - Standalone vendor names or corporate/document boilerplate: "Nokia", "Nokia Corporation", "Nokia Solutions", "Nokia Support Portal", "Table of Contents", "References", "Appendix".
    - Generic technologies or concepts (5G SA, 4G LTE, VoLTE, VoNR, NFV, Cloud, latency, redundancy, network, traffic, SBA).
-   - Pure infrastructure/software tools (Kubernetes, Docker, Kafka, PostgreSQL) unless explicitly deployed as a named telecom network element.
-   - Generic descriptive words like "Standalone", "Regional", or "Cluster" should NOT distort the core system name when a clean system name exists (e.g. extract "DHCP Server", not "Regional DHCP Server cluster"; extract "AAA Server", not "Standalone AAA Server").
+   - Pure IT tools (Kubernetes, Docker, Kafka, PostgreSQL) unless explicitly deployed as a named telecom network element.
    - Never extract anything the text explicitly states is NOT a system or says not to index.
-3. VERSION EXTRACTION PRECISION:
+4. VERSION EXTRACTION PRECISION:
    - Extract ONLY the current/target version explicitly stated for that system (e.g. "Upgraded from 23.4 to 24.2" -> version_detected: "24.2"; "IOS-XR 7.9.1" -> "7.9.1"; "release 22.4" -> "22.4").
    - Do NOT include words like "version", "release", "v", or "IOS-XR" inside version_detected unless part of the vendor release string (like "V100R022", "R22.3", "23.2R1").
    - If no version is stated, set version_detected to null.
-4. VENDOR DISCIPLINE:
+5. VENDOR DISCIPLINE:
    - Identify vendor from system name or surrounding context.
    - NEVER guess a vendor for an unspecified/TBD or ambiguous generic system -> set vendor to "Unknown".
-5. NETWORK LAYER DISCIPLINE:
+6. NETWORK LAYER DISCIPLINE:
    - Classify strictly by telecom function using the reference layers: ${params.knownLayers.join(', ')}.
-   - Specifically: HSS/UDM/UDR/HLR -> Data Layer; AMF/SMF/UPF/MME/IMS/SBC -> Core Layer; DSR/PCRF/PCF/SDN Controller -> Control Plane; ENM/NetAct/U2000/U2020/NetNumen/UME/NMS/EMS/OSS/iMaster NCE -> Management Layer; ASR9000/MX960/PTX10008/7750 SR -> IP Layer; NCS 5500/Ciena 6500/Waveserver/Pasolink/DWDM -> Transport Layer; gNodeB/eNodeB/BSC/RNC/OLT -> Access Layer; Firewalls/FortiGate/PA-5450/AAA/SecGW -> Security Layer; DNS/DHCP/DPI/CDN -> Service Layer; BSS/Billing/CRM -> Application Layer.
-   - If evidence is truly insufficient to classify the layer, use "Requires Review".`;
+   - Specifically: HSS/UDM/UDR/HLR/AirFrame/NFVI/Data Center Rackmount -> Data Layer; AMF/SMF/UPF/MME/PGW/SGW/IMS/SBC -> Core Layer; DSR/PCRF/PCF/SDN Controller -> Control Plane; ENM/NetAct/MantaRay/NSP/U2000/U2020/NetNumen/UME/NMS/EMS/OSS/iMaster NCE -> Management Layer; ASR1000/ASR9000/Catalyst/Nexus/MX960/PTX10008/7750 SR/7250 IXR -> IP Layer; NCS 5500/Ciena 6500/Waveserver/1830 PSS/Pasolink/DWDM -> Transport Layer; gNodeB/eNodeB/AirScale/BSC/RNC/OLT -> Access Layer; Firewalls/FortiGate/PA-5450/AAA/SecGW -> Security Layer; DNS/DHCP/DPI/CDN -> Service Layer; BSS/Billing/CRM -> Application Layer.
+   - Always pick the closest valid telecom layer whenever function is clear; only use "Requires Review" if evidence is completely opaque.`;
 
   const prompt = `Document: ${params.filename}
 Chunk Location: ${params.chunkLocation}
 Reference Vendors: ${params.knownVendors.join(', ')}
 Reference Network Layers: ${params.knownLayers.join(', ')}
 Reference Adapter Categories: ${params.knownAdapters.join(', ')}
-${params.regexHints.length > 0 ? `Deterministic Pattern Hints Detected (verify context, discard false positives): ${params.regexHints.join(', ')}` : ''}
+${params.regexHints.length > 0 ? `Deterministic Pattern Hints Detected (verify context, include all genuine systems, discard false positives): ${params.regexHints.join(', ')}` : ''}
 
 --- BEGIN DOCUMENT CONTENT ---
 ${params.chunkText}
 --- END DOCUMENT CONTENT ---
 
-Extract every genuine telecom/network system from the content above as strict JSON matching the schema.`;
+Scan every single line and table row above and extract EVERY unique genuine telecom/network system (with zero duplicates) as strict JSON matching the schema.`;
 
   const response = await generateContentWithFailover({
     primaryModel: model,
@@ -462,7 +509,7 @@ Extract every genuine telecom/network system from the content above as strict JS
       responseMimeType: 'application/json',
       responseSchema: EXTRACTION_RESPONSE_SCHEMA,
     },
-    thinkingLevel: ThinkingLevel.MEDIUM,
+    thinkingLevel: ThinkingLevel.HIGH,
   });
 
   const rawText = (response.text ?? '{"systems":[]}').trim();
@@ -507,17 +554,22 @@ export async function verifyAndRevalidateCandidatesWithGemini(params: {
 }): Promise<LlmExtractedCandidate[]> {
   const model = resolveModelName(params.model);
 
-  const systemInstruction = `You are an Independent Telecom Quality Assurance & Catalog Verification Auditor.
+  const systemInstruction = `You are an Independent Telecom Quality Assurance, Recall & Deduplication Auditor.
 You are auditing Pass-1 system extraction results against the raw source document text.
-Your job is strict verification and revalidation:
-1. For every Pass-1 candidate:
-   - Verify it actually appears in the source text as a genuine telecom/network system (not a protocol like BGP/OSPF/PFCP/HTTP/2/SNMP/Diameter/SIP, not a generic technology like 5G SA/Kubernetes, not a standalone vendor name). Set is_valid_system=false to drop any false positive.
-   - Verify system_name is clean and canonical (strip filler adjectives like "Standalone" or "Regional ... cluster", and strip parenthetical version tags from the name).
+Your job is strict verification, 100% recall recovery, and strict uniqueness (zero duplicates):
+1. Audit & Deduplicate Pass-1 candidates (verified_systems):
+   - Verify each candidate actually appears in the source text as a genuine telecom/network system (not a protocol like BGP/OSPF/PFCP/HTTP/2/SNMP/Diameter/SIP, not generic concepts like 5G SA/Kubernetes, not corporate boilerplate like "Nokia Corporation"/"Nokia Solutions"/"Support Portal"). Set is_valid_system=false to drop any false positive.
+   - Deduplicate: If two Pass-1 candidates refer to the exact same system (e.g., "Ericsson Network Manager (ENM)" and "Ericsson ENM", or "Nokia AirFrame Rackmount" and "Nokia AirFrame Rackmount Release"), keep ONLY ONE canonical entry with is_valid_system=true and set the duplicate to is_valid_system=false.
+   - Keep distinct models and distinct functions separate (e.g., ASR 1000 vs ASR 9000, AMF vs SMF, PGW vs SGW).
+   - Ensure system_name is clean and canonical (strip filler adjectives like "Standalone"/"Regional ... cluster", trailing "Release"/"Edition", and parenthetical version tags).
    - Verify version_detected matches the CURRENT/NEW version stated in the text (not an old "upgraded from" version).
-   - Verify vendor is backed by text evidence; set to "Unknown" and verification_status="FLAGGED" if vendor is unspecified/TBD/ambiguous.
+   - Verify vendor is backed by text evidence; set to "Unknown" if vendor is unspecified/TBD/ambiguous.
    - Verify network_layer matches the system's telecom function from: ${params.knownLayers.join(', ')}.
    - Provide a concise verification_notes sentence stating what was verified or adjusted.
-2. Recall Audit: Scan the source text again. If any genuine telecom system was missed by Pass-1, return it in missed_systems with full verbatim evidence. If none were missed, return an empty missed_systems array.`;
+2. Exhaustive Recall Audit (missed_systems):
+   - Re-read EVERY SINGLE LINE, TABLE ROW, AND BULLET of the source text.
+   - If ANY genuine telecom system was missed by Pass-1 (and is NOT already in verified_systems under any alias or abbreviation), return it in missed_systems with full verbatim evidence.
+   - Ensure missed_systems contains NO duplicates of verified_systems and NO internal duplicates.`;
 
   const prompt = `Document: ${params.filename} (${params.chunkLocation})
 Reference Vendors: ${params.knownVendors.join(', ')}
@@ -530,7 +582,7 @@ ${JSON.stringify(params.candidates, null, 2)}
 --- ORIGINAL SOURCE DOCUMENT CHUNK ---
 ${params.chunkText}
 
-Audit every Pass-1 candidate for accuracy, grounding, vendor, layer, and version, and report any missed systems in strict JSON.`;
+Audit every Pass-1 candidate for accuracy, grounding, deduplication, vendor, layer, and version, and recover ALL missed unique telecom systems in strict JSON.`;
 
   const response = await generateContentWithFailover({
     primaryModel: model,
@@ -540,7 +592,7 @@ Audit every Pass-1 candidate for accuracy, grounding, vendor, layer, and version
       responseMimeType: 'application/json',
       responseSchema: VERIFICATION_RESPONSE_SCHEMA,
     },
-    thinkingLevel: ThinkingLevel.LOW,
+    thinkingLevel: ThinkingLevel.MEDIUM,
   });
 
   const rawText = (response.text ?? '{"verified_systems":[],"missed_systems":[]}').trim();
@@ -704,3 +756,73 @@ Format tables cleanly with pipe separators (|). Prefix each page with [Page N] i
 
   return (response.text ?? '').trim();
 }
+
+/**
+ * Pass 3: Document-Level Semantic Deduplication & Canonical Consolidation.
+ * Consolidates cross-chunk alias/abbreviation duplicates (e.g., "Nokia 7250 IXR" vs
+ * "Nokia 7250 Interconnect Router", "Ericsson ENM" vs "Ericsson Network Manager")
+ * into strictly unique telecom systems while preserving distinct models and functions.
+ */
+export async function consolidateUniqueSystemsWithGemini(params: {
+  filename: string;
+  items: Array<{
+    index: number;
+    system_name: string;
+    expanded_name: string | null;
+    vendor: string;
+    network_layer: string;
+    version_detected: string | null;
+  }>;
+  model?: string;
+}): Promise<
+  Array<{
+    canonical_name: string;
+    indices: number[];
+    drop_as_non_system: boolean;
+  }>
+> {
+  const model = resolveModelName(params.model);
+
+  const systemInstruction = `You are a Telecom Inventory Canonicalization Specialist.
+Given a list of extracted telecom system names from a single document, partition EVERY input index (0..N-1) into strictly unique telecom systems with ZERO duplicates.
+
+RULES:
+1. MERGE into one group ONLY when two entries clearly refer to the EXACT same telecom system under different naming/abbreviations/suffixes:
+   - Acronym vs full name: "Ericsson ENM" + "Ericsson Network Manager (ENM)" + "ENM" -> ONE group.
+   - Product code vs expanded name: "Nokia 7250 IXR" + "Nokia 7250 Interconnect Router" -> ONE group.
+   - Suffix/release/series variants: "Cisco ASR 9000 Series Router" + "Cisco ASR9000" -> ONE group; "Nokia AirFrame Rackmount" + "Nokia AirFrame Rackmount Release" -> ONE group.
+   - Vendor-omitted vs vendor-prefixed: "NetAct" + "Nokia NetAct" -> ONE group.
+2. NEVER MERGE distinct hardware models, distinct generations, or distinct network functions:
+   - "Cisco ASR 1000 Router" and "Cisco ASR 9000 Series Router" MUST stay separate.
+   - "Nokia AMF", "Nokia SMF", "Nokia UPF", "Nokia MME" MUST stay separate.
+   - "Ericsson PGW", "Ericsson SGW", "Ericsson MME" MUST stay separate.
+   - "Huawei U2000" and "Huawei U2020" MUST stay separate.
+   - Same function from DIFFERENT vendors (e.g., "Nokia MME" vs "Ericsson MME") MUST stay separate.
+3. Mark drop_as_non_system=true ONLY for obvious non-system boilerplate (e.g., "Nokia Corporation", "Nokia Solutions", "Support Portal", "Table of Contents", "References", bare protocols).
+4. EVERY input index from 0 to ${params.items.length - 1} must appear in AT MOST one group (prefer including every index exactly once).`;
+
+  const prompt = `Document: ${params.filename}
+Extracted System Candidates (${params.items.length}):
+${JSON.stringify(params.items, null, 2)}
+
+Return the exact unique_groups partition in strict JSON.`;
+
+  const response = await generateContentWithFailover({
+    primaryModel: model,
+    contents: prompt,
+    config: {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: CONSOLIDATION_RESPONSE_SCHEMA,
+    },
+    thinkingLevel: ThinkingLevel.LOW,
+  });
+
+  const rawText = (response.text ?? '{"unique_groups":[]}').trim();
+  const parsed = ConsolidationResponseZodSchema.safeParse(JSON.parse(rawText));
+  if (!parsed.success) {
+    throw new Error('Consolidation pass failed schema validation.');
+  }
+  return parsed.data.unique_groups;
+}
+
